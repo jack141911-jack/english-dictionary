@@ -172,7 +172,6 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-
 .detail-toggle .chev{transition:transform .2s;color:var(--faint)}
 .detail-toggle.open .chev{transform:rotate(180deg)}
 .detail-body.open{max-height:4000px!important}
-.refresh-btn.spinning{animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .back-btn{position:sticky;top:0;z-index:5;display:inline-flex;align-items:center;gap:4px;width:auto;padding:8px 14px;background:var(--card);border:1px solid var(--border);border-radius:11px;color:var(--accent-light);font-size:13px;font-weight:700;cursor:pointer;margin-bottom:14px;transition:all .15s;box-shadow:0 4px 10px -4px rgba(0,0,0,.4)}
 .back-btn:active{background:var(--accent-wash)}
@@ -254,7 +253,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-
 .sent-def{font-size:12px;color:var(--dim);font-style:italic;margin-bottom:10px}
 .hist-btn{background:var(--card2);border:1px solid var(--border);color:var(--dim2);padding:7px 12px;border-radius:20px;font-size:12px;cursor:pointer;white-space:nowrap;flex-shrink:0;margin-top:2px}
 .hist-btn:active{background:var(--border)}
-.hist-item{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:10px;cursor:pointer;transition:border-color .15s}
+/* content-visibility:auto：歷史列表沒有分頁，本機索引最多約 4,700 筆一次全塞進 innerHTML，
+   讓瀏覽器跳過畫面外卡片的排版與繪製（節點照建，但排版才是貴的那段）。
+   contain-intrinsic-size 給一個估計高度，捲軸長度才不會在捲動時跳動。iOS 18 以上支援，舊版忽略即可。 */
+.hist-item{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:10px;cursor:pointer;transition:border-color .15s;content-visibility:auto;contain-intrinsic-size:auto 120px}
 .hist-item:active{border-color:var(--accent)}
 .hist-date{font-size:11px;color:var(--faint);margin-bottom:8px}
 .hist-zh{font-size:14px;color:var(--text-soft);font-weight:600;margin-bottom:4px}
@@ -449,7 +451,6 @@ body{font-family:var(--sans)}
 .stat-tile:first-child{border-left:0;padding-left:2px}
 .stat-label{letter-spacing:.14em;font-size:10px}
 .stat-value{font-size:28px;margin-top:2px}
-.refresh-btn{border:0;background:none;color:var(--accent);width:auto;height:auto}
 .pron-grid{gap:0}
 .lvl-bar{margin-top:6px}
 
@@ -618,7 +619,7 @@ body{font-family:var(--sans)}
               <div class="set-sub">Claude Haiku 4.5 + Sonnet 4.6</div>
             </div>
           </div>
-          <div class="set-row" style="cursor:pointer" onclick="syncFromCloud().then(()=>toast('✓ 已同步'))">
+          <div class="set-row" style="cursor:pointer" onclick="syncFromCloud().then(ok=>toast(ok?'✓ 已同步':'⚠️ 同步失敗：讀不到雲端，請檢查網路後再試'))">
             <span class="set-ico"><svg class="ic" style="width:18px;height:18px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H8a5 5 0 1 1 1.3-9.8A6 6 0 0 1 21 12.5a4 4 0 0 1-3.5 6.5Z"/></svg></span>
             <div class="set-body2">
               <div class="set-lbl">立即同步</div>
@@ -799,13 +800,15 @@ function authResetLocalIfNewUser(){
   if(!uid) return;
   const lastUid=lsGet('c_last_uid','');
   if(lastUid && lastUid!==uid){
-    // 只重設這裡：grammarStats/chinglishStats/dashboardSummary/levelTotalCache
-    // 這幾個變數宣告在 boot() 呼叫時間點「之後」的程式碼（文法錯誤統計區塊），這裡不能直接賦值
-    // （會撞到 let 的 TDZ），清掉 localStorage 就夠了，它們宣告時會自己用清空後的預設值初始化。
+    // localStorage 跟記憶體裡的變數都要清。boot() 是整份 <script> 跑完才執行的（見 boot 的呼叫處），
+    // 這時所有變數早就用「前一個帳號」的 localStorage 初始化完了，只清 localStorage 的話，
+    // 前一個帳號的文法統計會在 pullCloud() 合併進這個帳號、再推上它的雲端（2026-12-03 測試重現）。
     // c_sent_pushed_ts 一定要一起清：那是「已上傳到 sentence_history 的最大 ts」水位。
     // 沒清的話，新使用者接手這台裝置時會沿用前一個人的水位，自己的紀錄因為 ts 比水位小
     // 而被判定為「已上傳」，於是永遠不會進雲端，而且完全沒有錯誤訊息。
-    ['c_sent_hist','c_essay_hist','c_reports','c_level_progress','c_daily_level','c_served_today','c_grammar_stats','c_chinglish_stats','c_grammar_learning_log','c_dashboard_summary','c_sent_pushed_ts','c_sent_pulled_id','c_prefetch_q','c_read_hist'].forEach(lsDel);
+    ['c_sent_hist','c_essay_hist','c_reports','c_level_progress','c_daily_level','c_served_today','c_grammar_stats','c_chinglish_stats','c_grammar_learning_log','c_dashboard_summary','c_sent_pushed_ts','c_sent_pulled_id','c_prefetch_q','c_read_hist','c_cloud_dirty'].forEach(lsDel);
+    grammarStats={}; chinglishStats={}; dashInsights={}; READ_HISTORY=[];
+    cloudDirty.clear(); cloudSeen.clear();   // 上一個帳號的待推標記不可以帶到這個帳號
     SENT_HISTORY=[]; ESSAY_HISTORY=[]; REPORTS=[]; levelProgress={}; dailyLevelCount={}; servedToday={date:'',byLevel:{}};
   }
   lsSet('c_last_uid',uid);
@@ -855,12 +858,29 @@ async function authSubmit(){
 
 // order=id.desc&limit=1：表裡同一個 key 可能不只一筆（見 sbSet 的說明），沒有排序時
 // PostgREST 回傳順序不保證，有機會拿到舊的那筆、少掉最新一題。
-async function sbGet(k){try{const t=await authToken();if(!t)return null;const r=await fetch(`${SB_URL}/rest/v1/user_data?key=eq.${k}&select=value&order=id.desc&limit=1`,{headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`}});if(!r.ok)return null;const d=await r.json();return d[0]?.value||null;}catch{return null;}}
+// 回傳值分兩種「沒有」：null＝雲端確定沒有這筆；undefined＝沒讀到（斷線、沒登入、伺服器錯誤）。
+// 這兩個不能混為一談，否則讀取失敗會被當成「雲端是空的」而拿本機蓋上去（見 cloudSeen）。
+async function sbGet(k){try{const t=await authToken();if(!t)return undefined;const r=await fetch(`${SB_URL}/rest/v1/user_data?key=eq.${k}&select=value&order=id.desc&limit=1`,{headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`}});if(!r.ok){console.log('sbGet:',k,r.status);return undefined;}const d=await r.json();return d[0]?.value||null;}catch(e){console.log('sbGet:',k,e);return undefined;}}
 // upsert 而非 delete-then-insert：舊寫法兩段請求之間該 key 在資料庫裡是不存在的，
 // 另一台裝置剛好在這個空窗 sbGet 會拿到 null；若那台是剛登入的新裝置，本機留空、
 // 下一次 syncToCloud 就會用空陣列整包蓋掉雲端。upsert 是單一請求，沒有這個窗口。
 // user_id 明確帶上（不靠 default auth.uid()），因為 on_conflict 的目標欄位要它。
-async function sbSet(k,v){try{const t=await authToken();if(!t)return;const uid=authSession?.user?.id;if(!uid)return;const r=await fetch(`${SB_URL}/rest/v1/user_data?on_conflict=user_id,key`,{method:'POST',headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({user_id:uid,key:k,value:v})});if(!r.ok)console.log('sbSet:',k,r.status,await r.text());}catch(e){console.log('sbSet:',e);}}
+/* 一次 upsert 多個 key：PostgREST 的 body 給陣列就是多列 upsert，同一個 on_conflict 照用。
+   原本 syncToCloud() 是 8 個 key 各發一個 sbSet，每題 8 趟往返；合併後一趟。
+   回傳 true 代表整批成功（整批是一個交易，不會有一半寫進去的狀態）。
+   同一批裡 key 不可以重複——Postgres 對 ON CONFLICT DO UPDATE 同一列碰兩次會直接報錯，
+   呼叫端用 Set 去重後再進來。 */
+async function sbSetMany(items){
+  if(!items.length) return true;
+  try{
+    const t=await authToken(); if(!t) return false;
+    const uid=authSession?.user?.id; if(!uid) return false;
+    const r=await fetch(`${SB_URL}/rest/v1/user_data?on_conflict=user_id,key`,{method:'POST',headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify(items.map(i=>({user_id:uid,key:i.key,value:i.value})))});
+    if(!r.ok){ console.log('sbSetMany:',items.map(i=>i.key).join(','),r.status,await r.text()); return false; }
+    return true;
+  }catch(e){ console.log('sbSetMany:',e); return false; }
+}
+async function sbSet(k,v){ await sbSetMany([{key:k,value:v}]); }
 /* levelProgress 的合併。原本是 mastered 取聯集，換成逐字比 ts 取最新狀態——
    聯集在「只加不減」的年代是對的，但現在精通會被撤銷（見 setMastery），聯集會讓任何一台
    還留著舊紀錄的裝置在開 App 時把撤銷掉的精通灌回雲端。
@@ -890,15 +910,69 @@ function mergeLevelProgress(local,remote){
   return out;
 }
 
-async function syncFromCloud(){try{const[eh,lp,dl,gs,cs,rpts,dg,dsum]=await Promise.all([sbGet('essayhist'),sbGet('levelprogress'),sbGet('dailylevel'),sbGet('grammarstats'),sbGet('chinglishstats'),sbGet('reports'),sbGet('dailygoal'),sbGet('dashboardsummary')]);if(dsum){const remote=JSON.parse(dsum);if(remote&&(!dashboardSummary||remote.ts>dashboardSummary.ts)){dashboardSummary=remote;lsSet('c_dashboard_summary',JSON.stringify(dashboardSummary));}}if(dg&&localStorage.getItem('c_daily_goal')===null){const n=parseInt(dg,10);if(n>0){dailyGoal=n;lsSet('c_daily_goal',String(n));}}if(cs){const remote=JSON.parse(cs);const merged={...chinglishStats};for(const t in remote){merged[t]=Math.max(merged[t]||0,remote[t]);}if(JSON.stringify(merged)!==JSON.stringify(chinglishStats)){chinglishStats=merged;lsSet('c_chinglish_stats',JSON.stringify(chinglishStats));}}if(rpts){const remote=JSON.parse(rpts);const merged=[...REPORTS];for(const rr of remote){const existing=merged.find(r=>r.ts===rr.ts&&r.word===rr.word);if(!existing){merged.push(rr);}else if(rr.reviewed&&!existing.reviewed){existing.reviewed=true;}}merged.sort((a,b)=>(b.ts||0)-(a.ts||0));if(JSON.stringify(merged)!==JSON.stringify(REPORTS)){REPORTS=merged;lsSet('c_reports',JSON.stringify(REPORTS));}
+let syncFromCloudInflight=null;
+function syncFromCloud(){
+  return syncFromCloudInflight||=pullCloud().finally(()=>{ syncFromCloudInflight=null; });
+}
+async function pullCloud(){try{const[eh,lp,dl,gs,cs,rpts,dg,dsum]=await Promise.all([sbGet('essayhist'),sbGet('levelprogress'),sbGet('dailylevel'),sbGet('grammarstats'),sbGet('chinglishstats'),sbGet('reports'),sbGet('dailygoal'),sbGet('dashboardsummary')]);if(dsum){const remote=cleanInsights(JSON.parse(dsum));const merged=mergeInsights(dashInsights,remote);if(JSON.stringify(merged)!==JSON.stringify(dashInsights)){dashInsights=merged;lsSet('c_dashboard_summary',JSON.stringify(dashInsights));renderInsight();}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('dashboardsummary');}if(dg&&localStorage.getItem('c_daily_goal')===null){const n=parseInt(dg,10);if(n>0){dailyGoal=n;lsSet('c_daily_goal',String(n));}}if(cs){const remote=JSON.parse(cs);const merged={...chinglishStats};for(const t in remote){merged[t]=Math.max(merged[t]||0,remote[t]);}if(JSON.stringify(merged)!==JSON.stringify(chinglishStats)){chinglishStats=merged;lsSet('c_chinglish_stats',JSON.stringify(chinglishStats));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('chinglishstats');}if(rpts){const remote=JSON.parse(rpts);const merged=[...REPORTS];for(const rr of remote){const existing=merged.find(r=>r.ts===rr.ts&&r.word===rr.word);if(!existing){merged.push(rr);}else if(rr.reviewed&&!existing.reviewed){existing.reviewed=true;}}merged.sort((a,b)=>(b.ts||0)-(a.ts||0));if(JSON.stringify(merged)!==JSON.stringify(REPORTS)){REPORTS=merged;lsSet('c_reports',JSON.stringify(REPORTS));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('reports');
     /* 合併有可能把雲端的壞資料帶回本機，所以這裡再清一次；清掉了就立刻把乾淨的版本推回雲端，
        否則雲端那筆會在下一次 syncFromCloud() 又被拉回來，永遠清不掉。 */
-    if(pruneBogusReports()) sbSet('reports',JSON.stringify(REPORTS)).catch(()=>{});
-    }if(gs){const remote=JSON.parse(gs);const merged={...grammarStats};for(const cat in remote){merged[cat]=Math.max(merged[cat]||0,remote[cat]);}if(JSON.stringify(merged)!==JSON.stringify(grammarStats)){grammarStats=merged;lsSet('c_grammar_stats',JSON.stringify(grammarStats));}}await pullSentHistory();await pullReadHist();if(eh){const remote=JSON.parse(eh);const merged=[...ESSAY_HISTORY];for(const rh of remote){if(!merged.find(h=>h.ts===rh.ts&&h.topic===rh.topic))merged.push(rh);}merged.sort((a,b)=>(b.ts||0)-(a.ts||0));if(JSON.stringify(merged)!==JSON.stringify(ESSAY_HISTORY)){ESSAY_HISTORY=merged;lsSet('c_essay_hist',JSON.stringify(ESSAY_HISTORY));}}if(lp){const remote=JSON.parse(lp);const merged=mergeLevelProgress(levelProgress,remote);if(JSON.stringify(merged)!==JSON.stringify(levelProgress)){levelProgress=merged;lsSet('c_level_progress',JSON.stringify(levelProgress));}if(pruneStaleMastered()) sbSet('levelprogress',JSON.stringify(levelProgress)).catch(()=>{});}if(dl){const remote=JSON.parse(dl);let merged=dailyLevelCount;if(remote.date===dailyLevelCount.date){const set=new Set([...(dailyLevelCount.words||[]),...(remote.words||[])]);const byLevel={};const lvls=new Set([...Object.keys(dailyLevelCount.byLevel||{}),...Object.keys(remote.byLevel||{})]);for(const lvl of lvls){byLevel[lvl]=[...new Set([...(dailyLevelCount.byLevel?.[lvl]||[]),...(remote.byLevel?.[lvl]||[])])];}merged={date:dailyLevelCount.date,words:[...set],byLevel};}else if((remote.date||'')>(dailyLevelCount.date||'')){merged={date:remote.date,words:remote.words||[],byLevel:remote.byLevel||{}};}if(JSON.stringify(merged)!==JSON.stringify(dailyLevelCount)){dailyLevelCount=merged;lsSet('c_daily_level',JSON.stringify(dailyLevelCount));}}}catch(e){console.log('sync:',e);}}
-function syncToCloud(){/* senthist 不再整包上傳：改由 pushSentHistory() 一題 append 一列到 sentence_history。
-   這一行是每答一題 1 MB 上傳量的來源（實測 senthist blob 1.04 MB）。拿掉之後
-   syncToCloud() 剩下的 9 個 key 合計約 85 KB。舊的 user_data.senthist 保留不刪，
-   當作回滾快照，只是不再更新。 */sbSet('essayhist',JSON.stringify(ESSAY_HISTORY)).catch(()=>{});sbSet('reports',JSON.stringify(REPORTS)).catch(()=>{});sbSet('levelprogress',JSON.stringify(levelProgress)).catch(()=>{});sbSet('dailylevel',JSON.stringify(dailyLevelCount)).catch(()=>{});sbSet('grammarstats',JSON.stringify(grammarStats)).catch(()=>{});sbSet('chinglishstats',JSON.stringify(chinglishStats)).catch(()=>{});sbSet('dashboardsummary',JSON.stringify(dashboardSummary)).catch(()=>{});sbSet('dailygoal',String(dailyGoal)).catch(()=>{});}
+    if(pruneBogusReports()) markDirty('reports');
+    }if(gs){const remote=JSON.parse(gs);const merged={...grammarStats};for(const cat in remote){merged[cat]=Math.max(merged[cat]||0,remote[cat]);}if(JSON.stringify(merged)!==JSON.stringify(grammarStats)){grammarStats=merged;lsSet('c_grammar_stats',JSON.stringify(grammarStats));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('grammarstats');}await pullSentHistory();await pullReadHist();if(eh){const remote=JSON.parse(eh);const merged=[...ESSAY_HISTORY];for(const rh of remote){if(!merged.find(h=>h.ts===rh.ts&&h.topic===rh.topic))merged.push(rh);}merged.sort((a,b)=>(b.ts||0)-(a.ts||0));if(JSON.stringify(merged)!==JSON.stringify(ESSAY_HISTORY)){ESSAY_HISTORY=merged;lsSet('c_essay_hist',JSON.stringify(ESSAY_HISTORY));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('essayhist');}if(lp){const remote=JSON.parse(lp);const merged=mergeLevelProgress(levelProgress,remote);if(JSON.stringify(merged)!==JSON.stringify(levelProgress)){levelProgress=merged;lsSet('c_level_progress',JSON.stringify(levelProgress));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('levelprogress');if(pruneStaleMastered()) markDirty('levelprogress');}if(dl){const remote=JSON.parse(dl);let merged=dailyLevelCount;if(remote.date===dailyLevelCount.date){const set=new Set([...(dailyLevelCount.words||[]),...(remote.words||[])]);const byLevel={};const lvls=new Set([...Object.keys(dailyLevelCount.byLevel||{}),...Object.keys(remote.byLevel||{})]);for(const lvl of lvls){byLevel[lvl]=[...new Set([...(dailyLevelCount.byLevel?.[lvl]||[]),...(remote.byLevel?.[lvl]||[])])];}merged={date:dailyLevelCount.date,words:[...set],byLevel};}else if((remote.date||'')>(dailyLevelCount.date||'')){merged={date:remote.date,words:remote.words||[],byLevel:remote.byLevel||{}};}if(JSON.stringify(merged)!==JSON.stringify(dailyLevelCount)){dailyLevelCount=merged;lsSet('c_daily_level',JSON.stringify(dailyLevelCount));}if(JSON.stringify(merged)!==JSON.stringify(remote))markDirty('dailylevel');}
+    // 全部合併完才放行寫入：讀到（含確定雲端沒有）的 key 現在本機已經包含雲端內容，蓋上去不會掉東西
+    const got={essayhist:eh,levelprogress:lp,dailylevel:dl,grammarstats:gs,chinglishstats:cs,reports:rpts,dailygoal:dg,dashboardsummary:dsum};
+    for(const k in got) if(got[k]!==undefined) cloudSeen.add(k);
+    // 合併結果如果比雲端多了東西（本機離線期間的進度），一趟推回去；沒標記就什麼都不送
+    syncToCloud();
+    return Object.values(got).every(v=>v!==undefined);
+  }catch(e){console.log('sync:',e);return false;}}
+/* 雲端同步的 key 清單與「哪些 key 本機改過還沒推上去」。
+   2026-11-16 以前 syncToCloud() 是無條件把 8 個 key 整包各發一個請求，每答一題 8 趟、約 85 KB，
+   其中 essayhist／reports／dashboardsummary／dailygoal 跟那題造句根本無關，而 essayhist 會隨
+   作文篇數無上限長大（一篇含大綱評語約 3-5 KB）。現在改成：寫入本機時標記 dirty，
+   syncToCloud() 只把標記過的 key 用一趟 sbSetMany 送出；失敗就留著標記，下一次再送。
+   senthist 不在這裡：改由 pushSentHistory() 一題 append 一列到 sentence_history
+   （那才是以前每題 1 MB 上傳量的來源）。舊的 user_data.senthist 保留不刪，當作回滾快照。 */
+const CLOUD_KEYS={
+  essayhist:()=>JSON.stringify(ESSAY_HISTORY),
+  reports:()=>JSON.stringify(REPORTS),
+  levelprogress:()=>JSON.stringify(levelProgress),
+  dailylevel:()=>JSON.stringify(dailyLevelCount),
+  grammarstats:()=>JSON.stringify(grammarStats),
+  chinglishstats:()=>JSON.stringify(chinglishStats),
+  dashboardsummary:()=>JSON.stringify(dashInsights),   // key 名沿用舊的，內容 2026-12-03 起是「問 AI」的回答
+  dailygoal:()=>String(dailyGoal),
+};
+/* 兩道保護（2026-12-03 用假雲端＋多台裝置對照測出來的）：
+   ① cloudDirty 存進 localStorage。只放記憶體的話，離線改完就關 App，標記跟著消失，
+      之後沒有人會再去推那個 key（每日目標離線改、新帳號第一次練習時斷線都中過）。
+   ② cloudSeen：這次開 App 已經成功讀到並合併過的 key 才准寫。沒讀到就寫，等於拿可能是空的
+      本機整包蓋掉雲端——新裝置開機時 levelprogress 剛好讀失敗，答一題雲端就只剩那一個字。
+      還沒讀到的 key 留著標記，先重讀一次雲端，合併成功後由 pullCloud() 結尾推出去。 */
+const cloudSeen=new Set();
+const cloudDirty=new Set((()=>{ try{ const v=JSON.parse(lsGet('c_cloud_dirty','[]')); return Array.isArray(v)?v.filter(k=>CLOUD_KEYS[k]):[]; }catch(e){ return []; } })());
+let cloudSending=[];   // 正在送的那批：確定成功之前，localStorage 裡的標記不能拿掉
+function saveCloudDirty(){ lsSet('c_cloud_dirty',JSON.stringify([...new Set([...cloudDirty,...cloudSending])])); }
+function markDirty(...keys){
+  if(!keys.length) return;
+  for(const k of keys){ if(CLOUD_KEYS[k]) cloudDirty.add(k); else console.warn('markDirty: 未知的 key',k); }
+  saveCloudDirty();
+}
+let syncToCloudInflight=null;
+function syncToCloud(...keys){
+  markDirty(...keys);
+  // 前一批還在送就等它送完再送這批，不然兩批重疊會把同一個 key 寫成先後兩筆、順序不保證
+  if(syncToCloudInflight) return syncToCloudInflight.then(()=>cloudDirty.size?syncToCloud():undefined);
+  const batch=[...cloudDirty].filter(k=>cloudSeen.has(k));
+  if(cloudDirty.size>batch.length) syncFromCloud();   // 正在讀的話會拿到同一個 promise，不會重複發
+  if(!batch.length) return Promise.resolve();
+  batch.forEach(k=>cloudDirty.delete(k)); cloudSending=batch;
+  syncToCloudInflight=sbSetMany(batch.map(k=>({key:k,value:CLOUD_KEYS[k]()})))
+    .catch(()=>false)
+    .then(ok=>{ cloudSending=[]; if(!ok) batch.forEach(k=>cloudDirty.add(k)); saveCloudDirty(); })
+    .finally(()=>{ syncToCloudInflight=null; });
+  return syncToCloudInflight;
+}
 
 /* ── STATE ── */
 let SENT_HISTORY = JSON.parse(lsGet('c_sent_hist','[]'));
@@ -1009,7 +1083,7 @@ function setMastery(level,word,isMastered){
       changed=true;
     }
   }
-  if(changed) lsSet('c_level_progress',JSON.stringify(levelProgress));
+  if(changed){ lsSet('c_level_progress',JSON.stringify(levelProgress)); markDirty('levelprogress'); }
   return changed;
 }
 
@@ -1387,7 +1461,7 @@ function switchTab(tab){
 function saveDailyGoal(){
   const n=parseInt(document.getElementById('setDailyGoal').value,10);
   if(!n||n<1){toast('請輸入大於 0 的數字');return;}
-  dailyGoal=n; lsSet('c_daily_goal',String(n)); sbSet('dailygoal',String(n)).catch(()=>{}); toast('✓ 每日目標已儲存');
+  dailyGoal=n; lsSet('c_daily_goal',String(n)); syncToCloud('dailygoal'); toast('✓ 每日目標已儲存');
 }
 function setTranslationPref(v){
   showTranslation=v; lsSet('c_show_translation',v?'1':'0'); refreshSettingChips(); toast('✓ 已儲存');
@@ -1407,10 +1481,11 @@ function refreshSettingChips(){
 }
 function clearData(){
   if(!confirm('確定清除所有資料？')) return;
-  SENT_HISTORY=[]; ESSAY_HISTORY=[]; REPORTS=[]; levelProgress={}; dailyLevelCount={}; servedToday={date:'',byLevel:{}}; grammarStats={}; chinglishStats={}; dashboardSummary=null;
+  SENT_HISTORY=[]; ESSAY_HISTORY=[]; REPORTS=[]; levelProgress={}; dailyLevelCount={}; servedToday={date:'',byLevel:{}}; grammarStats={}; chinglishStats={}; dashInsights={};
   lsDel('c_sent_hist'); lsDel('c_essay_hist'); lsDel('c_reports'); lsDel('c_level_progress'); lsDel('c_daily_level'); lsDel('c_served_today'); lsDel('c_sent_daily'); lsDel('c_grammar_stats'); lsDel('c_chinglish_stats'); lsDel('c_grammar_learning_log'); lsDel('c_dashboard_summary'); lsDel('c_read_hist'); READ_HISTORY=[];  // c_grammar_learning_log 是已移除的文法學習頁留下的，繼續清掉避免換帳號後殘留
   toast('✓ 已清除');
-  syncToCloud();
+  for(const k in CLOUD_KEYS) cloudSeen.add(k);   // 清空就是要蓋掉雲端，不可以先重讀——那會把剛清掉的資料合併回來
+  syncToCloud(...Object.keys(CLOUD_KEYS));   // 清空的狀態要整批推上去，不能只推有標記的
 }
 
 /* ── 造句練習：分級單字挑戰 ── */
@@ -1506,15 +1581,20 @@ function familyRanking(){
 }
 
 // 一律以台北時間(Asia/Taipei)判斷「今天」，避免 UTC 造成的日期偏移（凌晨0-8點誤算成昨天）
+/* formatter 做成常數，不要每次呼叫都 new 一個：Intl.DateTimeFormat 的建構成本遠高於 format 本身。
+   實測掃 4,700 筆（本機索引 90 天的上限）一遍：每次 new 要 146 ms，共用一個 3 ms。
+   儀表板一次開啟要掃 3-4 遍，口說首頁每次切進來也掃一遍，差距直接反映在畫面卡頓上。 */
+const TAIPEI_DATE_FMT=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'});
+const DT_FMT=new Intl.DateTimeFormat('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+const D_FMT=new Intl.DateTimeFormat('zh-TW',{month:'2-digit',day:'2-digit'});
 function taipeiDateStr(ts){
-  const d = (ts==null) ? new Date() : new Date(ts);
-  return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
+  return TAIPEI_DATE_FMT.format(ts==null ? new Date() : new Date(ts));
 }
 function todayStr(){ return taipeiDateStr(); }
 
 function ensureDailyLevelCount(){
   const t=todayStr();
-  if(dailyLevelCount.date!==t){ dailyLevelCount={date:t,words:[],byLevel:{}}; lsSet('c_daily_level',JSON.stringify(dailyLevelCount)); }
+  if(dailyLevelCount.date!==t){ dailyLevelCount={date:t,words:[],byLevel:{}}; lsSet('c_daily_level',JSON.stringify(dailyLevelCount)); markDirty('dailylevel'); }
   else if(!dailyLevelCount.byLevel){ dailyLevelCount.byLevel={}; }
 }
 
@@ -2168,36 +2248,46 @@ async function startSent(){
      被記成 A2/B1）。 */
   const qLevel=curLevel;
   // 有現成存貨就直接用，一次網路往返都不用等——正常練習流程下這是最常走的一條路。
-  /* 預抓的題目最久可以在 localStorage 躺 7 天（PREFETCH_TTL），中間那個字很可能已經
-     被練到精通、或今天已經出過了。原本這裡直接拿來用，是**唯一一條能繞過精通過濾器的路徑**——
-     pickLevelWord 兩層過濾都攔得住的字，會從這個後門被端出來。
-     2026-09-10 實測：expert 在 17:21:33 就被記成精通（雲端 levelProgress 的 ts 對得上），
-     20:12 卻又出現一次。存貨過期就丟掉重出，不要沿用。 */
-  const ready=prefetchQ[qLevel];
-  if(ready){
-    delete prefetchQ[qLevel]; savePrefetch();
-    if(prefetchStillValid(ready,qLevel)){
-      console.log('用預抓好的題目，零等待：',ready.word);
-      useQuestion(ready);
-      return;
-    }
-    console.log(`預抓的題目已失效（${ready.word} 已精通或今天出過），丟掉重出`);
-  }
+  const ready=takeReadyQuestion(qLevel);
+  if(ready){ useQuestion(ready); return; }
   document.getElementById('pracBody').innerHTML=`<div class="loader" style="display:block"><div class="spin"></div><div class="loader-t">Claude 出題中...</div></div>`;
   try{
-    // 背景正在抓同一個等級的題目時，等它就好，不要再開一次（那會白花一次額度、也不會更快）
-    let q;
-    if(prefetchInflight[qLevel]){
-      await prefetchInflight[qLevel];
-      q=prefetchQ[qLevel];
-      if(q){ delete prefetchQ[qLevel]; savePrefetch(); }
-    }
-    if(!q) q=await buildQuestion(qLevel);
-    useQuestion(q);
+    useQuestion(await awaitQuestion(qLevel));
   }catch(e){
     console.error('startSent 失敗:',e?.code||'(no code)',e);
     document.getElementById('pracBody').innerHTML=`<div class="err-box" style="display:block">${ic('xcircle',14)} ${aiErrorMsg(e,'出題失敗，請重試')}</div><button class="prac-submit" onclick="startSent()" style="margin-top:12px">重試</button>`;
   }
+}
+
+/* 「拿一題來用」的兩個步驟，打字（startSent）跟口說（startSpeak）共用。
+   2026-11-16 以前兩邊各自複製了一份，而口說那份少了 prefetchStillValid 跟 markServed——
+   正是 startSent 底下那段註解警告的「繞過精通過濾器的後門」，只是換了一個入口。
+   共用之後再加第三種作答模式也不會再漏。
+
+   takeReadyQuestion：同步，有合格的存貨就立刻給（零等待），沒有回 null。
+   預抓的題目最久可以在 localStorage 躺 7 天（PREFETCH_TTL），中間那個字很可能已經
+   被練到精通、或今天已經出過了。存貨過期就丟掉重出，不要沿用
+   （2026-09-10 實測：expert 在 17:21:33 就被記成精通，20:12 卻又出現一次）。 */
+function takeReadyQuestion(qLevel){
+  const ready=prefetchQ[qLevel];
+  if(!ready) return null;
+  delete prefetchQ[qLevel]; savePrefetch();
+  if(prefetchStillValid(ready,qLevel)){
+    console.log('用預抓好的題目，零等待：',ready.word);
+    return ready;
+  }
+  console.log(`預抓的題目已失效（${ready.word} 已精通或今天出過），丟掉重出`);
+  return null;
+}
+// awaitQuestion：背景正在抓同一個等級的題目時，等它就好，不要再開一次（那會白花一次額度、也不會更快）；
+// 沒有在抓才真的出一題。
+async function awaitQuestion(qLevel){
+  if(prefetchInflight[qLevel]){
+    await prefetchInflight[qLevel];
+    const q=takeReadyQuestion(qLevel);
+    if(q) return q;
+  }
+  return buildQuestion(qLevel);
 }
 
 // 預抓的存貨還能不能用：這個字不能是已經精通的（跨等級聯集，跟 pickLevelWord 同一個判準），
@@ -2269,14 +2359,14 @@ async function renderSentQ(){
       <div class="prac-word-badge">${ic('tag',13)} ${curSentQ.word}${curSentQ.pos?` <span class="prac-word-pos">${posLabel(curSentQ.pos)}</span>`:''}</div>
       <button class="btn play" id="pb" onclick="playW('${curSentQ.word}','${curSentQ.audioURL}')">${ic('volume',16)}</button>
     </div>
-    ${curSentQ.definition?`<div class="sent-def">${curSentQ.definition}</div>`:''}
-    ${(showTranslation&&curSentQ.translation)?`<div class="sent-def">${ic('translate',13)} ${curSentQ.translation}</div>`:''}
-    ${curSentQ.qUnverified?`<div class="corr-repeat" style="margin:8px 0">${/^中文題目不合格/.test(curSentQ.qIssues||'')?'這題的中文可能不太通順':`這題可能無法自然用到「${curSentQ.word}」`}
-      <div class="corr-repeat-prev">系統檢查沒通過（${curSentQ.qIssues}）。可以直接換一題，不用浪費時間。</div>
+    ${curSentQ.definition?`<div class="sent-def">${escHTML(curSentQ.definition)}</div>`:''}
+    ${(showTranslation&&curSentQ.translation)?`<div class="sent-def">${ic('translate',13)} ${escHTML(curSentQ.translation)}</div>`:''}
+    ${curSentQ.qUnverified?`<div class="corr-repeat" style="margin:8px 0">${/^中文題目不合格/.test(curSentQ.qIssues||'')?'這題的中文可能不太通順':`這題可能無法自然用到「${escHTML(curSentQ.word)}」`}
+      <div class="corr-repeat-prev">系統檢查沒通過（${escHTML(curSentQ.qIssues)}）。可以直接換一題，不用浪費時間。</div>
       <button class="next-btn" style="font-size:12px;padding:6px;margin-top:6px" onclick="startSent()">${ic('refresh',13)} 換一題</button>
     </div>`:''}
-    <div class="prac-zh">${curSentQ.zh_sentence}</div>
-    ${curSentQ.hint?`<div class="prac-hint">${ic('bulb',13)} 提示：${curSentQ.hint}</div>`:''}
+    <div class="prac-zh">${escHTML(curSentQ.zh_sentence)}</div>
+    ${curSentQ.hint?`<div class="prac-hint">${ic('bulb',13)} 提示：${escHTML(curSentQ.hint)}</div>`:''}
   </div>
   <textarea class="prac-inp" id="sentInp" placeholder="用英文寫出你的翻譯..." onkeydown="submitOnCmdEnter(event,submitSent)"></textarea>
   <button class="prac-submit" id="sentBtn" onclick="submitSent()">提交答案 →</button>`;
@@ -2869,37 +2959,8 @@ async function submitSent(){
 ${q0.pos?`這個單字在這題指定的詞性：${posLabel(q0.pos)}\n`:''}${q0.hint?`出題時給學生的提示：「${q0.hint}」\n`:''}學生答案：「${ans}」
 ${prevBlock}
 請依照 system prompt 裡的規則批改這則翻譯，只輸出規定格式的純 JSON。`;
-    // 輸出上限見 GRADE_MAX_TOKENS 的說明（重打會換成更大的上限，否則截斷重打必然再截斷一次）。
-    // parseJSON 放進 try 裡面：截斷跟解析失敗才是最該重打的情況，原本寫在迴圈裡卻會直接 throw 出去，等於完全沒重試到。
-    let r=null,lastErr=null;
-    const tGrade=Date.now();
-    for(let attempt=0;attempt<2;attempt++){
-      try{
-        /* 開串流並逐步顯示。這份 JSON 有 400-600 個輸出 token，非串流時使用者要等到
-           最後一個 token 生完才看得到任何東西；而 system prompt 規定的欄位順序是
-           「先寫證據（corrections / chinglish_issues）、最後才給分數跟講評」，
-           剛好最有價值的內容最早生成——實測（parsePartialJSON 逐字元回放）第一條
-           完整修正在整份輸出的 8% 位置就能顯示出來。
-           只有第一次嘗試需要逐步顯示；重打那次畫面上已經有東西了，安靜換掉就好。 */
-        const onDelta=attempt===0?renderGradingProgress:null;
-        const promptNow=attempt===0?gradeUserPrompt:gradeUserPrompt+'\n\n【注意】上一次的回應不是純 JSON。這次第一個字元必須是 {，不要寫任何前言、思考過程或說明，直接輸出規定格式的 JSON。';
-        const txt=await callClaude(promptNow,attempt===0?GRADE_MAX_TOKENS:GRADE_MAX_TOKENS_RETRY,gradeModel(q0.level),GRADE_SYSTEM,onDelta);
-        r=parseJSON(txt);
-        if(gradeResultIssues(r,ans,q0.word).length===0) break;
-      }catch(e){
-        lastErr=e;
-        // 額度用完、登入過期、上游連不上／逾時，重打只是再等一輪然後再失敗一次，
-        // 直接讓外層顯示對應訊息（逾時尤其不能重打，60 秒等兩次體感很糟），由使用者自己按重試
-        if(e.code==='quota'||e.code==='auth'||e.code==='upstream') throw e;
-      }
-    }
-    if(!r) throw lastErr||new AIError('http','批改失敗');
-    console.log(`批改耗時 ${Date.now()-tGrade} ms`);
-    // 就地清掉不影響分數的壞欄位、夾正沒有依據的 chinglish_percent。
-    // 一定要在 mastered 之前跑：夾值會影響下面的精通判定。
-    sanitizeGradeResult(r,ans,q0.word);
-    // 要在 sentAttempts／精通／文法統計之前：被複查放行的時態修正不該被記成錯誤
-    await verifyTenseCorrections(r,ans,q0.zh_sentence);
+    // 呼叫、重打檢查、清洗、時態複查全部在 gradeAnswer 裡，口說路徑共用同一支（見該函式說明）
+    const r=await gradeAnswer(q0,ans,{userPrompt:gradeUserPrompt,onDelta:s=>renderGradingProgress(s,'sentBtn')});
     // 記進同一題的作答歷程，供下一次重寫時帶給批改端擋住前後矛盾。
     // 放在 sanitize 之後：要記的是「真的顯示給學生看的那些修正」，被就地清掉的不算。
     sentAttempts.push({userAns:ans,corrections:(r.corrections||[]).filter(c=>c.error&&c.fix)});
@@ -2915,13 +2976,13 @@ ${prevBlock}
         // 它不是文法問題，記進去只會灌爆「其他」分類並拉低文法正確度
         if(c.category&&!isSpellingFix(c)) grammarStats[c.category]=(grammarStats[c.category]||0)+1;
       }
-      lsSet('c_grammar_stats',JSON.stringify(grammarStats));
+      lsSet('c_grammar_stats',JSON.stringify(grammarStats)); markDirty('grammarstats');
     }
     if(r.chinglish_issues?.length&&!r.questionFlawed){
       for(const issue of r.chinglish_issues){
         if(issue.type) chinglishStats[issue.type]=(chinglishStats[issue.type]||0)+1;
       }
-      lsSet('c_chinglish_stats',JSON.stringify(chinglishStats));
+      lsSet('c_chinglish_stats',JSON.stringify(chinglishStats)); markDirty('chinglishstats');
     }
     /* 只有同一題的第一次送出才計入練習量。sentAttempts 在上面剛 push 過，
        所以 ===1 就是第一次作答，>1 是改寫重送。
@@ -2936,11 +2997,9 @@ ${prevBlock}
       if(!dailyLevelCount.words.includes(q0.word)) dailyLevelCount.words.push(q0.word);
       if(!dailyLevelCount.byLevel[q0.level]) dailyLevelCount.byLevel[q0.level]=[];
       if(!dailyLevelCount.byLevel[q0.level].includes(q0.word)) dailyLevelCount.byLevel[q0.level].push(q0.word);
-      lsSet('c_daily_level',JSON.stringify(dailyLevelCount));
+      lsSet('c_daily_level',JSON.stringify(dailyLevelCount)); markDirty('dailylevel');
     }
-    // 這裡不同步：syncToCloud() 一次上傳全部 key，dailyLevelCount 在下面 saveSentHistory()
-    // 的那次呼叫裡照樣會送上去。原本這裡多呼叫一次，兩批 fire-and-forget 請求會重疊，
-    // 每個 key 都被寫成兩筆重複 row，而且第一次的 senthist 快照少了正在存的這一題。
+    // 這裡不同步：只標記 dirty，下面 saveSentHistory() 那次 syncToCloud() 會一趟送出所有改過的 key。
     // renderSentResult 只負責把結果畫出來。它如果丟例外（批改期間使用者切走、pracBody 不在了，
     // 或 curSentQ 被下一題覆蓋），舊寫法會讓整個 try 跳到下面的 catch，saveSentHistory 完全
     // 不執行——批改其實成功、AI 也已經計費，紀錄卻整筆消失，使用者只看到「批改失敗，請重試」。
@@ -2974,16 +3033,57 @@ ${prevBlock}
 function escHTML(s){
   return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
-function renderGradingProgress(sofar){
+/* 批改的共用主幹：呼叫 → 重打檢查 → 就地清洗 → 時態複查，回傳可以直接拿去記分的結果。
+   2026-11-16 以前打字（submitSent）跟口說（finishTranslate）各自複製了一份呼叫迴圈，
+   而口說那份只在例外時重打、完全沒跑 gradeResultIssues 跟 sanitizeGradeResult——
+   捏造的修正、沒依據的 chinglish_percent、questionFlawed 判定，在口說結果上全部不生效，
+   而口說紀錄照樣進 SENT_HISTORY 參與儀表板統計。兩條路徑只該差在 user prompt 的內容。
+
+   userPrompt 由呼叫端組（打字帶重寫歷程與 hint；口說帶轉錄稿的寬容規則），
+   onDelta 有帶就開串流逐步顯示（只有第一次嘗試；重打那次畫面上已經有東西了，安靜換掉就好）。
+   輸出上限見 GRADE_MAX_TOKENS 的說明（重打換更大的上限，否則截斷重打必然再截斷一次）。
+   parseJSON 放在 try 裡面：截斷跟解析失敗正是最該重打的情況。 */
+async function gradeAnswer(q0,ans,{userPrompt,onDelta=null}){
+  let r=null,lastErr=null;
+  const tGrade=Date.now();
+  for(let attempt=0;attempt<2;attempt++){
+    try{
+      const promptNow=attempt===0?userPrompt:userPrompt+'\n\n【注意】上一次的回應不是純 JSON。這次第一個字元必須是 {，不要寫任何前言、思考過程或說明，直接輸出規定格式的 JSON。';
+      const txt=await callClaude(promptNow,attempt===0?GRADE_MAX_TOKENS:GRADE_MAX_TOKENS_RETRY,gradeModel(q0.level),GRADE_SYSTEM,attempt===0?onDelta:null);
+      r=parseJSON(txt);
+      if(gradeResultIssues(r,ans,q0.word).length===0) break;
+    }catch(e){
+      lastErr=e;
+      // 額度用完、登入過期、上游連不上／逾時，重打只是再等一輪然後再失敗一次，
+      // 直接讓外層顯示對應訊息（逾時尤其不能重打，60 秒等兩次體感很糟），由使用者自己按重試
+      if(e.code==='quota'||e.code==='auth'||e.code==='upstream') throw e;
+    }
+  }
+  if(!r) throw lastErr||new AIError('http','批改失敗');
+  console.log(`批改耗時 ${Date.now()-tGrade} ms`);
+  // 就地清掉不影響分數的壞欄位、夾正沒有依據的 chinglish_percent。
+  // 一定要在精通判定之前跑：夾值會影響精通判定。
+  sanitizeGradeResult(r,ans,q0.word);
+  // 要在 sentAttempts／精通／文法統計之前：被複查放行的時態修正不該被記成錯誤
+  await verifyTenseCorrections(r,ans,q0.zh_sentence);
+  return r;
+}
+
+/* 串流逐步顯示。這份 JSON 有 400-600 個輸出 token，非串流時使用者要等到最後一個 token
+   生完才看得到任何東西；而 system prompt 規定的欄位順序是「先寫證據（corrections /
+   chinglish_issues）、最後才給分數跟講評」，剛好最有價值的內容最早生成——實測
+   （parsePartialJSON 逐字元回放）第一條完整修正在整份輸出的 8% 位置就能顯示出來。
+   anchorId：畫在哪個元素後面。打字是提交按鈕（sentBtn），口說是錄音區（recZone）。 */
+function renderGradingProgress(sofar,anchorId='sentBtn'){
   const r=parsePartialJSON(sofar);
   if(!r) return;
   let box=document.getElementById('gradeLive');
   if(!box){
-    const btn=document.getElementById('sentBtn');
-    if(!btn||!btn.parentNode) return;   // 使用者已經切走，沒有地方可畫
+    const anchor=document.getElementById(anchorId);
+    if(!anchor||!anchor.parentNode) return;   // 使用者已經切走，沒有地方可畫
     box=document.createElement('div');
     box.id='gradeLive';
-    btn.parentNode.insertBefore(box,btn.nextSibling);
+    anchor.parentNode.insertBefore(box,anchor.nextSibling);
   }
   const parts=[];
   // 只畫已經寫完 fix 的那幾條：正在生成中的最後一條會缺欄位，畫出來只會閃一下又變樣
@@ -3112,7 +3212,8 @@ async function showExamples(){
   const btn=document.getElementById('exampleBtn');
   if(btn){ btn.disabled=true; btn.textContent='生成中…'; }
   try{
-    const pos=await fetchWordPos(word);
+    // 出題時的詞性有帶就直接用（2026-11-16 起存進紀錄），只有舊紀錄才回頭查字表（1-2 趟往返）
+    const pos=curResultCtx.pos||await fetchWordPos(word);
     const want=examplePref==='b2'?['b2']:examplePref==='c1'?['c1']:['b2','c1'];
     const got={};
     let lastMiss=[];
@@ -3152,15 +3253,16 @@ let curResultCtx=null;
    徽章卻照樣亮起來的話，畫面在宣告一件系統其實沒有記錄的事。 */
 function sentResultHTML(word,zh,userAns,def,translation,level,r,opts={}){
   const mastered=!opts.spoken&&cefrRank(r.cefr)>=cefrRank(masteryTarget(level,opts.target))&&r.chinglish_percent<=30;
-  curResultCtx={word,zh,userAns,def,translation,level,r};
+  curResultCtx={word,zh,userAns,def,translation,level,r,pos:opts.pos||''};
+  // 模型輸出跟學生答案一律過 escHTML：內容含 < 或 & 會把後面整段畫面吃掉
   return `
   <div class="prac-card">
     <div class="card-lbl">原題</div>
     ${word?`<div class="prac-word-badge">${escHTML(word)}</div>`:''}
-    ${def?`<div class="sent-def">${def}</div>`:''}
-    ${(showTranslation&&translation)?`<div class="sent-def">${translation}</div>`:''}
-    <div class="prac-zh" style="font-size:17px">${zh}</div>
-    <div style="font-size:13px;color:var(--faint);margin-top:8px">你的答案　<span style="color:var(--dim2);font-family:var(--serif);font-style:italic;font-size:15px">${userAns}</span></div>
+    ${def?`<div class="sent-def">${escHTML(def)}</div>`:''}
+    ${(showTranslation&&translation)?`<div class="sent-def">${escHTML(translation)}</div>`:''}
+    <div class="prac-zh" style="font-size:17px">${escHTML(zh)}</div>
+    <div style="font-size:13px;color:var(--faint);margin-top:8px">你的答案　<span style="color:var(--dim2);font-family:var(--serif);font-style:italic;font-size:15px">${escHTML(userAns)}</span></div>
   </div>
   <div class="prac-card">
     <dl class="dl">
@@ -3169,32 +3271,32 @@ function sentResultHTML(word,zh,userAns,def,translation,level,r,opts={}){
       <div><dt>程度</dt><dd><span class="stamp">${r.cefr}</span></dd></div>
     </dl>
     ${mastered?`<div style="font:500 13px var(--sans);color:var(--good);letter-spacing:.1em;margin-top:8px">已精通</div>`:''}
-    ${r.questionFlawed?`<div class="corr-repeat" style="margin-top:12px">這題的目標單字「${word}」放不進這個情境，是題目本身的問題
+    ${r.questionFlawed?`<div class="corr-repeat" style="margin-top:12px">這題的目標單字「${escHTML(word)}」放不進這個情境，是題目本身的問題
       <div class="corr-repeat-prev">下面的修正仍可參考，但這題<b>不列入計分與統計</b>，不會影響你的進度。</div>
     </div>`:''}
-    ${r.overall?`<div style="font-size:14px;color:var(--text);line-height:1.6;margin-top:12px;padding:10px 12px;background:rgba(var(--accent-rgb),.08);border-radius:10px">${r.overall}</div>`:''}
+    ${r.overall?`<div style="font-size:14px;color:var(--text);line-height:1.6;margin-top:12px;padding:10px 12px;background:rgba(var(--accent-rgb),.08);border-radius:10px">${escHTML(r.overall)}</div>`:''}
     ${r.corrected_sentence?`<div class="model-box" style="margin-top:12px">
       <div class="model-lbl">修正版（基於你的句子）</div>
-      <div class="model-t">${r.corrected_sentence}</div>
+      <div class="model-t">${escHTML(r.corrected_sentence)}</div>
     </div>`:''}
     ${r.corrections?.length?`<div class="card-lbl" style="margin:12px 0 8px">錯誤修正</div>
     ${r.corrections.map(c=>`<div class="corr-item">
       ${repeatNoteHTML(c.error,c.category,'corrections')}
-      <div class="corr-err">${c.error}</div>
-      <div class="corr-fix">${c.fix}</div>
-      <div class="corr-why">${c.why}</div>
+      <div class="corr-err">${escHTML(c.error)}</div>
+      <div class="corr-fix">${escHTML(c.fix)}</div>
+      <div class="corr-why">${escHTML(c.why)}</div>
     </div>`).join('')}`:`<div style="color:var(--good);font-size:14px;padding:8px 0">沒有語法錯誤。</div>`}
     ${r.chinglish_issues?.length?`<div class="card-lbl" style="margin:12px 0 8px">中式英文類型</div>
     ${r.chinglish_issues.map(c=>`<div class="corr-item">
       ${repeatNoteHTML(c.phrase,null,'chinglish_issues')}
-      <span class="corr-tag">${c.type}</span>
-      <div class="corr-err">${c.phrase}</div>
-      <div class="corr-fix">${c.natural}</div>
-      <div class="corr-why">${c.why}</div>
+      <span class="corr-tag">${escHTML(c.type)}</span>
+      <div class="corr-err">${escHTML(c.phrase)}</div>
+      <div class="corr-fix">${escHTML(c.natural)}</div>
+      <div class="corr-why">${escHTML(c.why)}</div>
     </div>`).join('')}`:''}
-    ${r.precision_note?`<div class="use-item" style="margin-top:12px"><div><div class="use-lbl">用字精準度提醒</div><div class="use-t">${r.precision_note}</div></div></div>`:''}
+    ${r.precision_note?`<div class="use-item" style="margin-top:12px"><div><div class="use-lbl">用字精準度提醒</div><div class="use-t">${escHTML(r.precision_note)}</div></div></div>`:''}
     <div id="exampleBox">${examplesHTML(r)}</div>
-    ${r.tip?`<div class="use-item" style="margin-top:12px"><div><div class="use-lbl">口語技巧</div><div class="use-t">${r.tip}</div></div></div>`:''}
+    ${r.tip?`<div class="use-item" style="margin-top:12px"><div><div class="use-lbl">口語技巧</div><div class="use-t">${escHTML(r.tip)}</div></div></div>`:''}
     <div id="followUpBox" style="margin-top:12px">
       <button class="next-btn" style="font-size:12px;padding:8px" onclick="showFollowUpForm()">針對這題問文法問題 ?</button>
     </div>
@@ -3249,7 +3351,7 @@ ${corrBlock}${precBlock}
 請針對這個問題直接回答，用繁體中文，簡潔但講清楚原因，需要的話可以舉一個簡短例子，控制在4-5句以內。
 如果問題是針對上面某一條修正，回答必須跟那條修正的立場一致——不可以反過來說學生原本的寫法其實也可以、或給出跟當初批改相反的建議。真的認為當初那條修正有問題，就明講「這一條當初標得太嚴格」，不要含糊帶過。
 只輸出純文字，不要 JSON、不要 markdown。`,800);
-    box.innerHTML=`<div class="use-item" style="border:none;padding:0"><span class="use-ico">${ic('help',18)}</span><div><div class="use-lbl">你的提問：${q}</div><div class="use-t" style="margin-top:4px">${ans.trim()}</div></div></div>
+    box.innerHTML=`<div class="use-item" style="border:none;padding:0"><span class="use-ico">${ic('help',18)}</span><div><div class="use-lbl">你的提問：${escHTML(q)}</div><div class="use-t" style="margin-top:4px">${escHTML(ans.trim())}</div></div></div>
     <button class="next-btn" style="margin-top:8px;font-size:12px;padding:8px" onclick="showFollowUpForm()">再問一次</button>`;
   }catch(e){
     toast(aiErrorMsg(e,'提問失敗，請重試'));
@@ -3272,7 +3374,7 @@ function reportSentIssue(){
     ts
   });
   lsSet('c_reports',JSON.stringify(REPORTS));
-  syncToCloud();
+  syncToCloud('reports');
   pushReport({word,reason,ts});          // 同時寫進 sentence_reports 表（見下方說明）
   const box=document.getElementById('reportBox');
   if(box) box.innerHTML=`<div style="font-size:12px;color:var(--good)">✓ 已回報，謝謝！</div>`;
@@ -3323,7 +3425,7 @@ async function renderSentResult(userAns,r,q){
   q=q||curSentQ;
   const bar=await levelBarHTML();
   document.getElementById('pracBody').innerHTML=bar
-    +sentResultHTML(q.word,q.zh_sentence,userAns,q.definition,q.translation,q.level,r,{target:q.target})
+    +sentResultHTML(q.word,q.zh_sentence,userAns,q.definition,q.translation,q.level,r,{target:q.target,pos:q.pos})
     +(r.corrections?.length?`<button class="next-btn" style="background:transparent" onclick="renderSentQ()">${ic('pencil',14)} 重寫這一題</button>`:'')
     +levelUpHTML(r,q)
     +`<button class="next-btn" onclick="startSent()">下一題 →</button>`;
@@ -3369,7 +3471,7 @@ function repeatNoteHTML(fragment,category,field){
   if(same.length){
     const last=same[0];
     return `<div class="corr-repeat">這個寫法你是第 ${same.length+1} 次用了 · 上次：${agoLabel(last.ts)}
-      <div class="corr-repeat-prev">當時：${last.userAns||''}</div>
+      <div class="corr-repeat-prev">當時：${escHTML(last.userAns||'')}</div>
     </div>`;
   }
   return '';
@@ -3388,6 +3490,7 @@ function saveSentHistory(userAns,r,q){
     natural_en:q.natural_en||'', time_frame:q.time_frame||'', time_cue:q.time_cue||'', time_issue:q.time_issue??null,   // 批改時態用的基準，留著才查得到被扣分的那題當時設定了什麼
     qAttempt:q.qAttempt||0, qUnverified:!!q.qUnverified, questionFlawed:!!r.questionFlawed,
     qReview:q.qReview||[],   // 中文審查每次的結果（ok／skipped／不合格原因），量審查擋下多少
+    pos:q.pos||'',           // 出題時的詞性。歷史詳情按「範例句」時直接用，不必再查一趟字表（見 showExamples）
     mode:'typed',
     userAns, cefr:r.cefr, chinglish_percent:r.chinglish_percent, grammar_accuracy:r.grammar_accuracy,
     corrected_sentence:r.corrected_sentence, corrections:r.corrections||[], chinglish_issues:r.chinglish_issues||[], precision_note:r.precision_note||'', b2_example:r.b2_example||'', c1_example:r.c1_example, tip:r.tip||'',
@@ -3510,6 +3613,46 @@ async function pullSentHistory(){
   }catch(e){ console.log('pullSentHistory:',e); }
 }
 
+/* 儀表板「累計」與月趨勢用的完整紀錄，來源是雲端，不是 SENT_HISTORY。
+   SENT_HISTORY 只留近 LOCAL_KEEP_DAYS 天，拿它算「累計」會隨著舊紀錄被移除越算越少——
+   2026-12-03 實際發生：B1 精通 565（levelProgress，從頭累計）卻只顯示練習 416 字，雲端是 603。
+   只取統計要的欄位，存在記憶體不寫 localStorage（不然本機 90 天上限就白設了）；
+   同一次開 App 再進儀表板只補拉新的。分頁拉到空頁才算完，不用「少於 limit 就停」——
+   伺服器的單頁上限若比 limit 小，那種寫法會把半套資料當成全部。
+   回傳 {rows} 或 {error}：沒拉完整就一律給 error，絕不回傳殘缺的資料充當累計。 */
+let fullHist=null; // {uid, byTs:Map, cursor, complete}
+async function loadFullHistory(){
+  const uid=authSession?.user?.id;
+  if(!uid) return {error:'尚未登入'};
+  if(fullHist?.uid!==uid) fullHist={uid,byTs:new Map(),cursor:0,complete:false};
+  const fh=fullHist;
+  try{
+    const t=await authToken(); if(!t) throw new Error('登入已過期或連不上登入服務');
+    const sel=encodeURIComponent('id,ts_ms,word,level,grammar_accuracy,chinglish_percent,mode:payload->>mode');
+    let cursor=Math.max(0,fh.cursor-PULL_OVERLAP);   // 重疊的理由同 pullSentHistory()
+    for(;;){
+      const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${sel}&id=gt.${cursor}&order=id.asc&limit=1000`,
+        {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`},signal:AbortSignal.timeout(10000)});
+      if(!r.ok) throw new Error(`伺服器回應 ${r.status}`);
+      const rows=await r.json();
+      if(!rows.length) break;
+      for(const x of rows) fh.byTs.set(x.ts_ms,{ts:x.ts_ms,word:x.word,level:x.level,mode:x.mode,
+        grammar_accuracy:x.grammar_accuracy,chinglish_percent:x.chinglish_percent});
+      cursor=rows[rows.length-1].id;
+      fh.cursor=Math.max(fh.cursor,cursor);
+    }
+    fh.complete=true;
+  }catch(e){
+    console.log('loadFullHistory:',e);
+    // 這次開 App 已經完整拉過一次的話，舊的那份加上本機新紀錄仍然是完整的，照用
+    if(!fh.complete) return {error:e?.name==='TimeoutError'?'連線逾時':e instanceof TypeError?'網路連線失敗':(e?.message||String(e))};
+  }
+  // 剛答完、還在待上傳佇列裡的紀錄雲端還沒有，從本機補
+  const rows=[...fh.byTs.values()];
+  for(const h of SENT_HISTORY) if(!fh.byTs.has(h.ts)) rows.push(h);
+  return {rows};
+}
+
 /* 待上傳佇列（c_sent_pending）存的是「完整」紀錄。
    為什麼不能沿用先前的 c_sent_pushed_ts 水位法：本機主陣列現在只留索引（沒有 tip、
    範例句、corrections 的說明文字），上傳如果從主陣列取資料，送上雲端的就會是殘缺版本。
@@ -3555,18 +3698,6 @@ async function fetchSentDetail(ts){
     return rows[0]?rowToEntry(rows[0]):null;
   }catch(e){ console.log('fetchSentDetail:',e); return null; }
 }
-
-/* 向伺服器取一段期間的完整紀錄（儀表板總結、文法教材用）。 */
-async function fetchSentSince(sinceTs,limit=200){
-  try{
-    const t=await authToken(); if(!t) return [];
-    const r=await fetch(`${SB_URL}/rest/v1/sentence_history?ts_ms=gt.${sinceTs}&order=ts_ms.desc&limit=${limit}`,
-      {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`}});
-    if(!r.ok) return [];
-    return (await r.json()).map(rowToEntry);
-  }catch(e){ console.log('fetchSentSince:',e); return []; }
-}
-
 
 /* 這次開 App 之後，哪些等級的「已全部精通」提示按過「繼續複習」了。
    刻意只存在記憶體、不寫 localStorage：每次重開 App 都該再提醒一次「這一級已經練完了，
@@ -3659,8 +3790,9 @@ function distinctWordVolume(records){
 // 口說是這天才有的功能，之前的每一筆本來就都是打字。
 function histMode(h){ return h.mode==='spoken'?'spoken':'typed'; }
 
-function aggregateTrend(buckets,keyFn,level,mode){
-  let records = level==='all' ? SENT_HISTORY : SENT_HISTORY.filter(h=>h.level===level);
+// source 預設本機索引（近 90 天），日（14 天）／週（8 週）夠用；月（6 個月）超過保留期，要傳雲端完整紀錄。
+function aggregateTrend(buckets,keyFn,level,mode,source=SENT_HISTORY){
+  let records = level==='all' ? source : source.filter(h=>h.level===level);
   if(mode&&mode!=='all') records=records.filter(h=>histMode(h)===mode);
   const map={};
   records.forEach(h=>{ const k=keyFn(h.ts); (map[k]=map[k]||[]).push(h); });
@@ -3672,132 +3804,168 @@ function aggregateTrend(buckets,keyFn,level,mode){
   });
 }
 
-/* ── Dashboard：AI 學習總結（近 14 天），按日快取，手動重新整理需累積新造句紀錄才解鎖 ── */
-function sentencesSinceLastSummary(){ return SENT_HISTORY.filter(h=>h.ts>(dashboardSummary?.ts||0)).length; }
+/* ── Dashboard：問 AI ──────────────────────────────────────────────────
+   2026-12-03 起取代「近 14 天 AI 學習總結」。舊的會在進儀表板時自動生成；Jack 要的是
+   **沒有點「詢問」就不呼叫 AI**，而且能選想看的面向。所以這一區只有 askInsight() 會呼叫 callClaude，
+   而它只掛在按鈕的 onclick 上——不要在開 App、進儀表板、選面向的路徑上呼叫它。
 
-// 改成 async：近 14 天的錯誤清單要 corrections 的 fix 和 chinglish_issues 的 natural，
-// 本機索引沒有這兩個欄位，向伺服器取。日/週趨勢仍用本機索引算（那些欄位索引都有）。
-async function buildSummaryMaterial(){
-  const buckets=[]; for(let i=13;i>=0;i--) buckets.push({key:taipeiDaysAgo(i),label:''});
-  const daily=aggregateTrend(buckets, ts=>taipeiDateStr(ts), 'all', 'all').map((d,i)=>({date:buckets[i].key,count:d.count,acc:d.acc,ching:d.ching}));
-  // learnableCats：不把「其他」餵進去，模型就不可能建議「去複習其他」這種做不到的事
-  // currentTaxonomyCats：舊分類同樣擋掉，不然總結會叫人去學一個清單上已經不存在的東西
-  const cats=currentTaxonomyCats(learnableCats(Object.keys(grammarStats)));
-  // 文法學習頁移除後沒有「學過／已掌握」這個維度了，只剩累計錯誤次數排行
-  const errorCats=cats.filter(c=>grammarStats[c]).sort((a,b)=>grammarStats[b]-grammarStats[a])
-                      .slice(0,8).map(c=>({category:c,count:grammarStats[c]}));
-  // 哪些錯誤沒有改善：練習紀錄依時間切前半/後半，比較每題錯誤發生率有沒有下降（給 AI 當補充脈絡，不強制提到）
-  const sorted=[...SENT_HISTORY].sort((a,b)=>a.ts-b.ts);
-  let noImprove=[];
-  if(sorted.length>=6){
-    const mid=Math.floor(sorted.length/2);
-    const rateOf=arr=>{ const n=arr.length||1; const r={}; for(const h of arr){ for(const c of (h.corrections||[])){ if(c.category) r[c.category]=(r[c.category]||0)+1; } } const out={}; for(const k in r) out[k]=r[k]/n; return out; };
-    const oldRate=rateOf(sorted.slice(0,mid)), newRate=rateOf(sorted.slice(mid));
-    noImprove=learnableCats(Object.keys(oldRate)).filter(cat=>oldRate[cat]>0 && (newRate[cat]||0)>=oldRate[cat]);
-  }
-  // 家族排行是卡片上緊接著這段文字顯示的內容——一起餵進去，總結才不會跟它打架
-  const families=familyRanking().slice(0,5).map(f=>({family:f.family,outstanding:f.n}));
-  return {daily,errorCats,noImprove,families,...(await recentMistakeMaterial())};
+   「有沒有進步」由程式算好再交給模型解讀，不讓模型自己從一堆紀錄裡心算。比較只變動「時間」一個變因：
+   - 同一個等級：換到更難的等級分數本來就會掉，混在一起會把升級說成退步
+   - 只看每個字當天的第一次作答：改寫重送是看過答案才寫的，分數必然比較好
+   - 只看打字：口說另有一套寬容規則 */
+const INSIGHT_GROUP=50;      // 最近 N 個字 vs 再往前 N 個字
+const INSIGHT_MIN=5;         // 少於這個數就不值得問，直接講題數不夠，不花 AI 額度
+const INSIGHT_MIN_COMPARE=10;// 每一組至少要有這麼多字才比較前後
+let insightSel=null;         // 目前選的面向
+const insightBusy={}, insightErr={};
+
+function insightNewCount(saved){ return SENT_HISTORY.filter(h=>histMode(h)==='typed'&&h.ts>saved.ts).length; }
+
+function insightLevel(){
+  // 最近 50 筆打字紀錄裡最多的等級＝現在主要在練的那一級
+  const n={};
+  for(const h of SENT_HISTORY.filter(h=>h.level&&histMode(h)==='typed').slice(0,50)) n[h.level]=(n[h.level]||0)+1;
+  return Object.keys(n).sort((a,b)=>n[b]-n[a])[0]||curLevel;
 }
 
-// 只餵彙總數字的話，14 天的平均值兩份總結之間動不了多少，寫出來會是同一段話。
-// 把學生逐字寫錯的片段餵進去，總結才有辦法講出上一份沒講過的東西。
-async function recentMistakeMaterial(){
-  const since=Date.now()-14*86400000, lastTs=dashboardSummary?.ts||0;
-  const recent=await fetchSentSince(since,200);   // 完整紀錄，本機索引沒有 fix/natural
-  const norm=s=>String(s||'').trim().toLowerCase();
-  const freq=new Map(); // 同一個片段重複犯 → 最值得講、也最不可能天天一樣的訊號
-  const mistakes=[], chinglish=[];
-  for(const h of recent){
-    for(const c of (h.corrections||[])){
-      if(!c.error) continue;
-      freq.set(norm(c.error),(freq.get(norm(c.error))||0)+1);
-      if(mistakes.length<8) mistakes.push({date:taipeiDateStr(h.ts),isNew:h.ts>lastTs,yourSentence:h.userAns,wrong:c.error,fix:c.fix,category:c.category||''});
-    }
-    for(const c of (h.chinglish_issues||[])){
-      if(!c.phrase) continue;
-      freq.set(norm(c.phrase),(freq.get(norm(c.phrase))||0)+1);
-      if(chinglish.length<5) chinglish.push({date:taipeiDateStr(h.ts),isNew:h.ts>lastTs,phrase:c.phrase,natural:c.natural,type:c.type||''});
-    }
-  }
-  const repeated=[...freq.entries()].filter(([,n])=>n>1).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([phrase,times])=>({phrase,times}));
-  return {mistakes,chinglish,repeated};
+// 修正說明、自然說法、用字提醒本機索引沒有，向伺服器拿；只取用得到的欄位。失敗要丟出去，不可以回空陣列當成沒練過。
+async function fetchInsightRows(level){
+  const t=await authToken(); if(!t) throw new AIError('auth','請重新登入');
+  const sel='ts_ms,word,user_ans,cefr,grammar_accuracy,chinglish_percent,corrections,chinglish_issues,zh_sentence:payload->>zh_sentence,note:payload->>precision_note,flawed:payload->>questionFlawed,mode:payload->>mode';
+  const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${encodeURIComponent(sel)}&level=eq.${encodeURIComponent(level)}&order=ts_ms.desc&limit=500`,
+    {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`},signal:AbortSignal.timeout(15000)});
+  if(!r.ok) throw new Error(`讀取練習紀錄失敗，伺服器回應 ${r.status}`);
+  return r.json();
 }
 
-async function generateDashboardSummary(){
-  const m=await buildSummaryMaterial();
-  // 前幾次講過的話一起送進去，不然沒有東西擋著它把同一段話再寫一次
-  const prev=[...(dashboardSummary?.prev||[]),...(dashboardSummary?.text?[dashboardSummary.text]:[])].slice(-3);
-  const prompt=`你是英語學習教練，要寫一段給這位學生看的學習總結。
+// 每個字當天的第一次作答，新到舊
+function firstAttempts(rows){
+  const first=new Map();
+  for(const h of [...rows].sort((a,b)=>a.ts_ms-b.ts_ms)){
+    if(h.mode==='spoken') continue;
+    const k=taipeiDateStr(h.ts_ms)+'|'+h.word;
+    if(!first.has(k)) first.set(k,h);
+  }
+  return [...first.values()].filter(h=>h.flawed!=='true').reverse();   // 題目本身有問題的不算
+}
 
-過去 14 天的造句練習資料（依日期排序，count 是練習的相異單字數（同一個字改寫重送只算一次），acc 是平均文法正確度，ching 是平均中式英文比例，count 是 0 代表那天沒有練習，acc/ching 這種情況會是 null，不是「考了 0 分」）：
-${JSON.stringify(m.daily)}
+// 兩組平均的差，有沒有大過正常波動（差距 > 2 倍標準誤）。lowerIsBetter：中式英文、錯誤數是越低越好
+function compareMeans(before,recent,lowerIsBetter){
+  const st=a=>{ const m=a.reduce((s,x)=>s+x,0)/a.length; return {m,v:a.length>1?a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1):0}; };
+  const b=st(before), r=st(recent), d=r.m-b.m, se=Math.sqrt(b.v/before.length+r.v/recent.length);
+  const real=Math.abs(d)>2*se&&d!==0;
+  return {before:+b.m.toFixed(1),recent:+r.m.toFixed(1),verdict:!real?'持平（差距在正常波動內）':(d<0)===!!lowerIsBetter?'進步':'退步'};
+}
 
-錯誤最集中的家族（outstanding = 還沒解決的錯誤次數，這份排行會以長條圖顯示在你這段文字的正下方）：
-${JSON.stringify(m.families)}
+function buildInsightData(level,rows){
+  const all=firstAttempts(rows).slice(0,INSIGHT_GROUP*2);
+  const size=Math.min(INSIGHT_GROUP,Math.floor(all.length/2));
+  const canCompare=size>=INSIGHT_MIN_COMPARE;
+  const recent=canCompare?all.slice(0,size):all.slice(0,INSIGHT_GROUP);
+  const before=canCompare?all.slice(size,size*2):[];
+  const grammarOf=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category!==UNCLASSIFIED_CAT);
+  const wordingOf=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category===UNCLASSIFIED_CAT);
+  const nums=(arr,k)=>arr.map(h=>h[k]).filter(v=>typeof v==='number');
+  const cmp=(f,low)=>{ const b=f(before), r=f(recent); return b.length&&r.length?compareMeans(b,r,low):null; };
+  // 同一類文法錯誤各出現在幾題（同一題犯兩次只算一題）
+  const catCount=arr=>{ const m={}; for(const h of arr) for(const c of new Set(grammarOf(h).map(c=>c.category))) m[c]=(m[c]||0)+1; return m; };
+  const cb=catCount(before), cr=catCount(recent);
+  const cats=[...new Set([...Object.keys(cb),...Object.keys(cr)])]
+    .map(c=>({category:c,before:canCompare?(cb[c]||0):null,recent:cr[c]||0}))
+    .sort((a,b)=>(b.recent+(b.before||0))-(a.recent+(a.before||0))).slice(0,8);
+  const ex=(h,c)=>({date:taipeiDateStr(h.ts_ms),sentence:h.user_ans,wrong:c.error,fix:c.fix,why:c.why,category:c.category});
+  return {level,n:all.length,size:recent.length,canCompare,recent,before,
+    grammarAcc:cmp(a=>nums(a,'grammar_accuracy')), grammarErr:cmp(a=>a.map(h=>grammarOf(h).length),true),
+    chinglish:cmp(a=>nums(a,'chinglish_percent'),true), wordingErr:cmp(a=>a.map(h=>wordingOf(h).length+(h.chinglish_issues||[]).length),true),
+    avgGrammar:nums(recent,'grammar_accuracy'), cats,
+    grammarEx:recent.flatMap(h=>grammarOf(h).map(c=>ex(h,c))),
+    wordingEx:recent.flatMap(h=>[...wordingOf(h).map(c=>ex(h,c)),
+      ...(h.chinglish_issues||[]).map(c=>({date:taipeiDateStr(h.ts_ms),sentence:h.user_ans,wrong:c.phrase,fix:c.natural,why:c.why,category:c.type}))]),
+    notes:recent.filter(h=>h.note).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))};
+}
 
-錯誤次數最多的文法分類（count = 累計錯誤次數）：
-${JSON.stringify(m.errorCats)}
-${m.noImprove.length?`最近一半練習跟前一半比較，這些分類錯誤比例沒有下降：${JSON.stringify(m.noImprove)}`:''}
+// 重複犯：同一類錯誤出現在 2 題以上，每類附最近 3 個例子
+function repeatedGroups(d){
+  const m=new Map();
+  for(const e of d.grammarEx){ if(!m.has(e.category)) m.set(e.category,[]); const a=m.get(e.category); if(!a.some(x=>x.sentence===e.sentence)) a.push(e); }
+  return [...m].filter(([,a])=>a.length>1).sort((a,b)=>b[1].length-a[1].length).slice(0,4)
+    .map(([category,a])=>({category,questions:a.length,examples:a.slice(0,3).map(({sentence,wrong,fix})=>({sentence,wrong,fix}))}));
+}
 
-學生最近實際寫錯的句子（yourSentence 是他寫的原句，wrong 是錯的片段，fix 是正確版本，isNew 代表上次總結之後才發生的）：
-${JSON.stringify(m.mistakes)}
+const INSIGHT_ASPECTS={
+  grammar:{label:'文法的進步',
+    data:d=>({文法正確度平均:d.grammarAcc,每題文法錯誤數:d.grammarErr,各類文法錯誤出現在幾題:d.cats,最近的文法錯誤:d.grammarEx.slice(0,12)}),
+    ask:'學生想知道自己的文法有沒有進步。先直接回答整體是進步、退步還是持平，再講哪一類文法錯誤明顯變少、哪一類還沒改善，各用一個學生自己的句子說明。'},
+  fluency:{label:'用字的流暢度',
+    data:d=>({中式英文比例平均:d.chinglish,每題用字問題數:d.wordingErr,最近的用字問題:d.wordingEx.slice(0,12),批改時的用字提醒:d.notes.slice(0,10)}),
+    ask:'學生想知道自己的用字自不自然、流不流暢。只談選字、搭配詞、是否像母語者會說的話，不要談時態、冠詞這類文法。先直接回答整體狀況，再從資料裡歸納出一到兩個共同的用字習慣，各引用學生的句子，並給出更自然的說法。'},
+  repeat:{label:'一直重複犯的錯',
+    data:d=>({重複出現的錯誤:repeatedGroups(d)}),
+    ask:'學生想知道自己一直重複犯哪些錯。挑最值得處理的一到兩類，講出這些句子背後共同的誤解是什麼，再給一個下次寫句子前可以自己檢查的簡單方法。'},
+  next:{label:'接下來該練什麼',
+    data:d=>({各類文法錯誤出現在幾題:d.cats,重複出現的錯誤:repeatedGroups(d),最近的用字問題:d.wordingEx.slice(0,6)}),
+    ask:'學生想知道接下來該把力氣花在哪裡。只選一個最優先的重點，說明為什麼是它（用資料裡的次數），引用一個學生的句子，並給一個今天練習時就能照做的具體做法。'},
+};
+// 只認得現行面向；2026-12-03 以前的舊格式 {ts,date,text,prev} 會被整份略過
+function cleanInsights(v){ const o={}; for(const k in INSIGHT_ASPECTS) if(v?.[k]?.ts&&v[k].text) o[k]=v[k]; return o; }
+function mergeInsights(a,b){ const o={}; for(const k in INSIGHT_ASPECTS){ const x=a[k],y=b[k]; if(x||y) o[k]=!y||(x&&x.ts>=y.ts)?x:y; } return o; }
 
-最近的中式英文片段（phrase 是他寫的，natural 是母語者的寫法）：
-${JSON.stringify(m.chinglish)}
+function insightPrompt(key,d){
+  const A=INSIGHT_ASPECTS[key];
+  return `你是英語學習教練，回答學生對自己練習狀況的提問。
 
-重複犯的片段（出現不只一次，times 是次數）：
-${JSON.stringify(m.repeated)}
-${prev.length?`\n前幾次總結已經講過的內容（不要重複同樣的觀察、同樣的說法、同樣的開場）：\n${JSON.stringify(prev)}`:''}
+資料範圍：學生在 ${levelLabel(d.level)} 等級的中翻英造句，只計每個字當天第一次作答。recent 是最近 ${d.size} 個字${d.canCompare?`，before 是再往前 ${d.before.length} 個字`:'；題數還不夠跟更早比較，所以沒有前後對照'}。
+verdict 是程式依統計波動判定的結果，照它講，不要自己推翻，也不要把「持平」說成進步或退步。
+
+${JSON.stringify(A.data(d))}
+
+${A.ask}
 
 要求：
-1. 寫 2-4 句繁體中文，像老師當面講評，連貫一段話，不要條列、不要標題或前綴，只輸出這段文字本身。
-2. 一定要至少引用一個學生自己寫過的具體片段（逐字照抄，用「」框起來），講清楚錯在哪、正確會怎麼寫。優先講 isNew 的、或重複犯的。沒有具體例子的空泛評語不要寫。
-3. 只有在數字真的出現明顯變化時才提百分比；沒有變化就不要重述趨勢，把篇幅留給具體的錯誤。家族排行的長條圖就在你這段文字下面，不要逐條複述那些數字（那是重複），但你可以用它來解釋「為什麼是這個」——例如指出前兩名其實是同一種中文干擾造成的。
-4. 結尾給一件今天就能動手做的事，優先是某個重複犯的片段、或錯誤次數最多的那個分類。
-5. 不要用「這說明你」「越來越自然道地」「希望你繼續保持」「更上一層樓」這類套話，也不要跟前幾次用一樣的開場。`;
-  const text=(await callClaude(prompt,600)).trim();
-  dashboardSummary={ts:Date.now(),date:todayStr(),text,prev};
-  lsSet('c_dashboard_summary',JSON.stringify(dashboardSummary));
-  sbSet('dashboardsummary',JSON.stringify(dashboardSummary)).catch(()=>{});
-  return dashboardSummary;
+1. 繁體中文，3-5 句，像老師當面講，連貫的一段話。不要條列、標題、markdown。
+2. 引用學生的句子要逐字照抄，用「」框起來。只能用上面資料裡有的句子和數字，不可以自己編。
+3. 資料不足以回答的部分就直接說看不出來，不要硬講。${d.canCompare?'':'這次不能評論進步或退步。'}
+4. 不要用「繼續保持」「更上一層樓」「越來越道地」這類套話。
+5. 只輸出這段話本身。`;
 }
+function insightBasis(d){ return `根據 ${levelLabel(d.level)} 最近 ${d.size} 個字${d.canCompare?`與之前 ${d.before.length} 個字`:''}的第一次作答`; }
 
-/* 自動重生成的間隔。必須 <= buildSummaryMaterial() 的資料窗（14 天），否則兩次總結之間
-   會有練習紀錄從頭到尾沒被任何一份總結看過。兩個數字要一起改，不能只動一邊。 */
-const SUMMARY_INTERVAL_DAYS=14;
-async function ensureDashboardSummary(){
-  // 舊規則是「跨日 + 有新紀錄」，實際頻率等於「有練習的每一天一次」——太頻繁：資料窗是 14 天，
-  // 一天之隔裡面的素材幾乎沒變，只能靠 prev 擋著硬寫出不一樣的說法。改成滿 14 天才自動重生成。
-  // 一定要有新的造句紀錄才值得重寫，否則沿用上一份（時間戳會顯示是哪天的）。
-  const fresh = dashboardSummary && (Date.now()-dashboardSummary.ts) < SUMMARY_INTERVAL_DAYS*86400000;
-  if(dashboardSummary && (fresh || sentencesSinceLastSummary()===0)) return;
-  try{ await generateDashboardSummary(); }catch(e){ console.log('dashboard summary:',e); }
+async function askInsight(){
+  const key=insightSel; if(!key||insightBusy[key]) return;
+  insightBusy[key]=true; delete insightErr[key]; renderInsight();
+  const uid=authSession?.user?.id;
+  try{
+    const level=insightLevel();
+    const d=buildInsightData(level,await fetchInsightRows(level));
+    if(d.n<INSIGHT_MIN) throw new AIError('few',`${levelLabel(level)} 目前只有 ${d.n} 個字可以分析，至少練 ${INSIGHT_MIN} 個字再問`);
+    const ts=Date.now();   // 呼叫前就定下來：等待期間又練的題目要算「新的」
+    const text=(await callClaude(insightPrompt(key,d),700)).trim();
+    if(!text) throw new Error('AI 沒有回傳內容');
+    if(authSession?.user?.id!==uid) return;
+    dashInsights={...dashInsights,[key]:{ts,text,basis:insightBasis(d)}};
+    lsSet('c_dashboard_summary',JSON.stringify(dashInsights));
+    syncToCloud('dashboardsummary');
+  }catch(e){
+    console.error('askInsight:',e);
+    insightErr[key]=e?.code==='few'?e.message:e?.name==='TimeoutError'?'讀取練習紀錄逾時，請再試一次':aiErrorMsg(e,'這次沒有問成功，請再試一次');
+  }finally{
+    delete insightBusy[key]; renderInsight();
+  }
 }
-
-function dashSummaryNoteText(){
-  if(!dashboardSummary) return '';
-  const d=new Date(dashboardSummary.ts);
-  return `${dashboardSummary.date===todayStr()?'今天':dashboardSummary.date.slice(5)} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} 更新`;
-}
-
-function updateSummaryRefreshGate(){
-  const btn=document.getElementById('dashSummaryRefreshBtn'), gate=document.getElementById('dashSummaryGateNote');
-  if(!btn) return;
-  const n=sentencesSinceLastSummary(), ready=n>=DASH_SUMMARY_REFRESH_THRESHOLD;
-  btn.disabled=!ready; btn.style.opacity=ready?'1':'.35'; btn.style.cursor=ready?'pointer':'not-allowed';
-  gate.textContent = ready ? `已累積 ${n} 題新紀錄，可以重新整理` : `還差 ${DASH_SUMMARY_REFRESH_THRESHOLD-n} 題才能重新整理（${n}/${DASH_SUMMARY_REFRESH_THRESHOLD}）`;
-}
-
-async function refreshDashboardSummary(){
-  if(sentencesSinceLastSummary()<DASH_SUMMARY_REFRESH_THRESHOLD) return;
-  const btn=document.getElementById('dashSummaryRefreshBtn');
-  btn.classList.add('spinning'); btn.disabled=true;
-  try{ await generateDashboardSummary(); }catch(e){ toast('摘要生成失敗，請稍後再試'); }
-  btn.classList.remove('spinning');
-  document.getElementById('dashSummaryNote').textContent=dashSummaryNoteText();
-  document.getElementById('dashSummaryText').textContent=dashboardSummary?.text||'';
-  updateSummaryRefreshGate();
+function selectInsight(k){ insightSel=k; renderInsight(); }   // 只切換畫面，不呼叫 AI
+function renderInsight(){
+  const el=document.getElementById('insightBox'); if(!el) return;   // 使用者已經離開儀表板
+  const k=insightSel, saved=k&&dashInsights[k], busy=k&&insightBusy[k];
+  const stale=saved&&insightNewCount(saved)===0;   // 上次問完之後沒有新紀錄，再問只會拿同一份資料重講一次
+  el.innerHTML=`
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${Object.entries(INSIGHT_ASPECTS).map(([id,a])=>
+      `<button class="filt ${id===k?'on':''}" onclick="selectInsight('${id}')">${a.label}</button>`).join('')}</div>
+    ${!k?`<div style="font-size:12px;color:var(--faint);line-height:1.7">選一個想看的面向，按「詢問」才會請 AI 分析。</div>`:`
+    ${saved?`<div class="use-t" id="insightText" style="font-size:14px;color:var(--text-soft);line-height:1.8;white-space:pre-wrap">${escHTML(saved.text)}</div>
+    <div style="font-size:11px;color:var(--faint);margin:8px 0 14px;line-height:1.6">${escHTML(saved.basis||'')}・${fmtDT(saved.ts)} 詢問</div>`:''}
+    ${insightErr[k]?`<div id="insightErr" style="font-size:13px;color:var(--bad);line-height:1.7;margin-bottom:10px">${escHTML(insightErr[k])}</div>`:''}
+    <button class="next-btn" id="insightAsk" onclick="askInsight()" ${busy||stale?'disabled style="opacity:.45;cursor:not-allowed"':''}>${busy?'分析中…':saved?'重新詢問':'詢問'}</button>
+    ${stale&&!busy?`<div style="font-size:11px;color:var(--faint);margin-top:8px">之後還沒有新的練習紀錄，練幾題再問會有新內容。</div>`:''}`}`;
 }
 
 /* ── Dashboard：文法錯誤分類展開清單 ── */
@@ -3844,7 +4012,14 @@ function dashChartWidth(el){
 function renderDashTrend(){
   const chart=document.getElementById('dashTrendChart'); if(!chart) return;
   const W=dashChartWidth(chart);
-  const agg=aggregateTrend(dashGetBuckets(), dashGetKeyFn(), dashLevel, dashMode);
+  const monthly=dashGran==='month';
+  if(monthly&&!dashFull?.rows){
+    // 用本機那 90 天畫月圖，前幾個月會變成假的「沒練習」，寧可不畫
+    document.getElementById('dashTrendHeadline').textContent=`月趨勢需要雲端的完整紀錄，目前讀不到（${dashFull?.error||'尚未載入'}）。重新進入這一頁會再試一次。`;
+    chart.innerHTML=''; document.getElementById('dashVolChart').innerHTML='';
+    return;
+  }
+  const agg=aggregateTrend(dashGetBuckets(), dashGetKeyFn(), dashLevel, dashMode, monthly?dashFull.rows:SENT_HISTORY);
   renderDashTrendHeadline(agg);
   renderDashTrendLines(agg,W);
   renderDashTrendVolume(agg,W);
@@ -3930,11 +4105,13 @@ function renderDashTrendVolume(agg,W){
 
 async function dashboardHTML(){
   ensureDailyLevelCount();
-  if(!SENT_HISTORY.length) return `<div class="empty"><div class="empty-ico">${ic('chart',44)}</div><div class="empty-h">還沒有資料</div><div class="empty-p">完成幾題造句練習後，這裡會顯示你的進度分析</div></div>`;
+  // 本機空不代表沒練過：隔超過 90 天才回來，本機索引會是空的，紀錄都還在雲端
+  if(!SENT_HISTORY.length&&dashFull?.error) return `<div class="empty"><div class="empty-ico">${ic('chart',44)}</div><div class="empty-h">讀不到練習紀錄</div><div class="empty-p">${escHTML(dashFull.error)}，請稍後再進來一次</div></div>`;
+  if(!SENT_HISTORY.length&&!dashFull?.rows?.length) return `<div class="empty"><div class="empty-ico">${ic('chart',44)}</div><div class="empty-h">還沒有資料</div><div class="empty-p">完成幾題造句練習後，這裡會顯示你的進度分析</div></div>`;
 
   const avg=(arr,key)=>{ const v=arr.filter(h=>typeof h[key]==='number'); return v.length?Math.round(v.reduce((s,h)=>s+h[key],0)/v.length):null; };
 
-  // 文法分類三態清單（AI 總結卡下面的展開按鈕用）
+  // 文法分類三態清單（「錯誤最集中的地方」卡的展開按鈕用）
   // currentTaxonomyCats：擋掉 8/8 改版前的舊 13 分類，它們永遠不會更新也永遠學不完
   const cats=currentTaxonomyCats(learnableCats(Object.keys(grammarStats)));
   // 文法學習頁移除後，分類只剩單一維度：累計錯誤次數由多到少
@@ -3955,28 +4132,24 @@ async function dashboardHTML(){
   const totalMastered=masteredRows.reduce((s,r)=>s+r.mastered,0);
   const totalWords=masteredRows.reduce((s,r)=>s+r.total,0);
 
+  // 「累計」一律用雲端完整紀錄（見 loadFullHistory）。讀不到時 full 是 null，數字全部顯示「—」，
+  // 不退回本機那 90 天——殘缺的數字標成累計，比沒有數字更會誤導。
+  const full=dashFull?.rows||null;
   const levelRows=PRACTICE_LEVELS.map(l=>{
-    const arr=SENT_HISTORY.filter(h=>h.level===l);
-    return {level:l,count:distinctWordVolume(arr),ga:avg(arr,'grammar_accuracy'),ch:avg(arr,'chinglish_percent')};
-  }).filter(r=>r.count>0);
-
-  const summaryText=dashboardSummary?.text || '正在生成近 14 天的學習總結...';
+    const arr=(full||SENT_HISTORY).filter(h=>h.level===l);
+    if(!full) return {level:l,show:arr.length>0||(levelProgress[l]?.mastered||[]).length>0,count:'—',ga:null,ch:null};
+    return {level:l,show:arr.length>0,count:distinctWordVolume(arr),ga:avg(arr,'grammar_accuracy'),ch:avg(arr,'chinglish_percent')};
+  }).filter(r=>r.show);
+  const fullErrNote=full?'':`<p class="tbn">累計數字需要雲端的完整紀錄，目前讀不到（${escHTML(dashFull?.error||'尚未載入')}）。重新進入這一頁會再試一次。</p>`;
 
   return `
-  <!-- AI 學習總結：唯一的頂層卡，回顧性事實（今天練了幾個字/正確度）寫進這段文字裡有語境地帶到，
-       不再用 stat-tile 單獨列——那些數字本身不是行動。分類清單預設收起來，點按鈕才展開。 -->
+  <!-- 問 AI：內容由 renderInsight() 畫。沒有按「詢問」就不會呼叫 AI -->
   <div class="prac-card" style="border-color:var(--accent-wash-strong)">
-    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px;gap:10px">
-      <div class="card-lbl" style="margin-bottom:0">AI 學習總結（近 14 天）</div>
-      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0">
-        <div style="display:flex;align-items:center;gap:8px">
-          <span id="dashSummaryNote" style="font-size:10px;color:var(--faint)">${dashSummaryNoteText()}</span>
-          <button class="btn refresh-btn" id="dashSummaryRefreshBtn" onclick="refreshDashboardSummary()" title="重新生成摘要（需累積新造句紀錄才能按）" style="width:26px;height:26px;border-radius:8px">${ic('refresh',13)}</button>
-        </div>
-        <span id="dashSummaryGateNote" style="font-size:10px;color:var(--faint);text-align:right"></span>
-      </div>
-    </div>
-    <div class="use-t" id="dashSummaryText" style="font-size:14px;color:var(--text-soft);line-height:1.8;margin-bottom:16px">${summaryText}</div>
+    <div class="card-lbl">問 AI</div>
+    <div id="insightBox"></div>
+  </div>
+
+  ${famRank.length||errorCats.length||unclassified||legacyCount?`<div class="prac-card">
     ${famRank.length?`<div class="card-lbl" style="margin:0 0 10px">${ic('chart',14)} 錯誤最集中的地方</div>
     ${famRank.slice(0,3).map(f=>`<div class="fam-row">
       <div class="fam-name">${f.family}</div>
@@ -3997,7 +4170,7 @@ async function dashboardHTML(){
         <div class="hist-ans">已出現 ${grammarStats[cat]} 次錯誤</div>
       </div>`).join('')}
     </div>
-  </div>
+  </div>`:''}
 
   <div class="detail-toggle" id="dashDetailToggle" onclick="toggleDashDetail()">
     <span style="font-size:13px;font-weight:700;color:var(--text-soft);display:flex;align-items:center;gap:8px">${ic('chart',14)} 詳細數據</span>
@@ -4009,7 +4182,7 @@ async function dashboardHTML(){
       <div class="prac-card">
         <div class="card-lbl">${ic('chart',14)} 至今整體進度</div>
         <div class="stat-grid" style="margin-bottom:12px">
-          <div class="stat-tile"><div class="stat-label">累計練習字數</div><div class="stat-value">${distinctWordVolume(SENT_HISTORY)}</div></div>
+          <div class="stat-tile"><div class="stat-label">累計練習字數</div><div class="stat-value">${full?distinctWordVolume(full):'—'}</div></div>
           <div class="stat-tile"><div class="stat-label">總精通字數</div><div class="stat-value">${totalMastered}</div></div>
           <div class="stat-tile"><div class="stat-label">總字庫</div><div class="stat-value">${totalWords||'—'}</div></div>
         </div>
@@ -4034,6 +4207,7 @@ async function dashboardHTML(){
           <td class="${r.ga==null?'':r.ga>=80?'g':r.ga>=60?'m':'b'}">${r.ga!=null?r.ga+'%':'—'}</td>
           <td class="${r.ch==null?'':r.ch<=10?'g':r.ch<=25?'m':'b'}">${r.ch!=null?r.ch+'%':'—'}</td></tr>`).join('')}
         </tbody></table>
+        ${fullErrNote}
         <p class="tbn">文法越高越好，中式英文越低越好。80% 以上與 10% 以下為綠，其間為橘，其餘為紅。</p>
       </div>`:''}
 
@@ -4075,12 +4249,14 @@ async function dashboardHTML(){
 }
 
 async function showDashboard(){
-  document.getElementById('pracBody').innerHTML=`<button class="back-btn" onclick="renderSentHome()">← 返回</button><div class="loader" style="display:block"><div class="spin"></div><div class="loader-t">計算中...</div></div>`;
-  if(SENT_HISTORY.length) await ensureDashboardSummary();
-  dashGran='day'; dashLevel='all'; dashMode='all';
+  document.getElementById('pracBody').innerHTML=`<button class="back-btn" onclick="renderSentHome()">← 返回</button><div class="loader" id="dashLoading" style="display:block"><div class="spin"></div><div class="loader-t">計算中...</div></div>`;
+  const loading=document.getElementById('dashLoading');
+  dashFull=await loadFullHistory();
+  dashGran='day'; dashLevel='all'; dashMode='all'; insightSel=null;
   const html=await dashboardHTML();
+  if(!loading.isConnected) return;   // 等待期間已經按返回或切走了，不要把畫面蓋回儀表板
   document.getElementById('pracBody').innerHTML=`<button class="back-btn" onclick="renderSentHome()">← 返回</button>`+html;
-  if(SENT_HISTORY.length){ renderDashLevelChips(); renderDashTrend(); updateSummaryRefreshGate(); }
+  if(document.getElementById('dashTrendChart')){ renderInsight(); renderDashLevelChips(); renderDashTrend(); }
 }
 
 /* ── 造句歷史 ＋ 單字查詢 ──
@@ -4092,10 +4268,10 @@ let histQ='', histWordSel=null, histServerRows=[], histSearchSeq=0, histSearchTi
 function histCardHTML(h,onclick){
   return `
   <div class="hist-item" onclick="${onclick}">
-    <div class="hist-date">${new Date(h.ts).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>
+    <div class="hist-date">${fmtDT(h.ts)}</div>
     <div class="prac-word-badge">${escHTML(h.word)}</div>
-    <div class="hist-zh">${h.zh_sentence||''}</div>
-    <div class="hist-ans">${h.userAns}</div>
+    <div class="hist-zh">${escHTML(h.zh_sentence||'')}</div>
+    <div class="hist-ans">${escHTML(h.userAns)}</div>
     <div class="mt">
       <b>${(()=>{const lv=h.level?(isBizLevel(h.level)?'商業':h.level):''; return !lv||lv===h.cefr?(h.cefr||lv):`${lv} 題・判定 ${h.cefr}`;})()}</b>
       ${typeof h.grammar_accuracy==='number'?`<span>文法 <em class="${h.grammar_accuracy>=80?'g':h.grammar_accuracy>=60?'m':'b'}">${h.grammar_accuracy}%</em></span>`:''}
@@ -4187,7 +4363,7 @@ function histRender(){
     <div class="hist-item" style="padding:14px 16px" onclick="histPickWord('${e.word.toLowerCase().replace(/'/g,"\\'")}')">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
         <div class="prac-word-badge" style="margin:0">${ic('tag',13)} ${escHTML(e.word)}</div>
-        <div style="font-size:12px;color:var(--dim2);white-space:nowrap">練過 ${e.n} 次・最近 ${new Date(e.last).toLocaleDateString('zh-TW',{month:'2-digit',day:'2-digit'})}</div>
+        <div style="font-size:12px;color:var(--dim2);white-space:nowrap">練過 ${e.n} 次・最近 ${D_FMT.format(new Date(e.last))}</div>
       </div>
     </div>`).join('');
 }
@@ -4215,7 +4391,7 @@ async function showSentHistDetailObj(h){
       corrections:(h.corrections||[]).map(c=>({...c,fix:'',why:'（無法載入完整說明）'})),
       chinglish_issues:(h.chinglish_issues||[]).map(c=>({...c,natural:'',explanation:''}))};
   }
-  body.innerHTML=back+sentResultHTML(full.word,full.zh_sentence,full.userAns,full.definition,full.translation,full.level,full,{target:full.target});
+  body.innerHTML=back+sentResultHTML(full.word,full.zh_sentence,full.userAns,full.definition,full.translation,full.level,full,{target:full.target,pos:full.pos});
 }
 
 /* ── 英文寫作 ── */
@@ -4249,13 +4425,13 @@ function renderEssayQ(){
   if(!curEssayTopic)return;
   document.getElementById('essayBody').innerHTML=`
   <div class="prac-card">
-    <div class="essay-type">${curEssayTopic.type}</div>
-    <div class="essay-topic">${curEssayTopic.topic}</div>
+    <div class="essay-type">${escHTML(curEssayTopic.type)}</div>
+    <div class="essay-topic">${escHTML(curEssayTopic.topic)}</div>
     ${curEssayTopic.outline?.length?`<div class="card-lbl" style="margin-bottom:8px">${ic('bulb',14)} 段落起手式（可以直接接著往下寫）</div>
     ${curEssayTopic.outline.map(o=>`<div class="outline-item">
-      <div class="outline-sec">${o.section}</div>
-      ${o.hint?`<div class="outline-hint">${o.hint}</div>`:''}
-      <div class="outline-starter">${o.starter}</div>
+      <div class="outline-sec">${escHTML(o.section)}</div>
+      ${o.hint?`<div class="outline-hint">${escHTML(o.hint)}</div>`:''}
+      <div class="outline-starter">${escHTML(o.starter)}</div>
     </div>`).join('')}`:''}
   </div>
   <div class="wc-row">
@@ -4283,7 +4459,7 @@ async function checkEssayProgress(){
 ${essay}
 
 只輸出純文字，不要 JSON、不要 markdown，用繁體中文回覆，控制在 3-4 句以內。`,500);
-    document.getElementById('progressCheckBox').innerHTML=`<div class="prac-card"><div class="use-item" style="border:none;padding:0"><span class="use-ico">✓</span><div><div class="use-lbl">目前進度檢查</div><div class="use-t">${txt.trim()}</div></div></div></div>`;
+    document.getElementById('progressCheckBox').innerHTML=`<div class="prac-card"><div class="use-item" style="border:none;padding:0"><span class="use-ico">✓</span><div><div class="use-lbl">目前進度檢查</div><div class="use-t">${escHTML(txt.trim())}</div></div></div></div>`;
   }catch(e){
     toast(aiErrorMsg(e,'檢查失敗，請重試'));
   }finally{
@@ -4330,8 +4506,8 @@ function essayResultHTML(topic,type,essay,wc,r){
   const band=r.band||0;
   return `
   <div class="prac-card">
-    ${type?`<div class="essay-type">${type}</div>`:''}
-    ${topic?`<div class="essay-topic">${topic}</div>`:''}
+    ${type?`<div class="essay-type">${escHTML(type)}</div>`:''}
+    ${topic?`<div class="essay-topic">${escHTML(topic)}</div>`:''}
   </div>
   <div class="prac-card">
     <div class="band-wrap">
@@ -4340,22 +4516,22 @@ function essayResultHTML(topic,type,essay,wc,r){
     </div>
     <div class="card-lbl" style="margin-bottom:12px">${ic('chart',14)} 各項評分</div>
     <div class="ielts-grid">
-      <div class="ielts-box"><div class="ielts-name">TASK ACHIEVEMENT</div><div class="ielts-sc">${r.scores?.task_achievement?.score??'—'}</div><div class="ielts-cm">${r.scores?.task_achievement?.comment||''}</div></div>
-      <div class="ielts-box"><div class="ielts-name">COHERENCE & COHESION</div><div class="ielts-sc">${r.scores?.coherence?.score??'—'}</div><div class="ielts-cm">${r.scores?.coherence?.comment||''}</div></div>
-      <div class="ielts-box"><div class="ielts-name">LEXICAL RESOURCE</div><div class="ielts-sc">${r.scores?.lexical?.score??'—'}</div><div class="ielts-cm">${r.scores?.lexical?.comment||''}</div></div>
-      <div class="ielts-box"><div class="ielts-name">GRAMMATICAL RANGE</div><div class="ielts-sc">${r.scores?.grammar?.score??'—'}</div><div class="ielts-cm">${r.scores?.grammar?.comment||''}</div></div>
+      <div class="ielts-box"><div class="ielts-name">TASK ACHIEVEMENT</div><div class="ielts-sc">${escHTML(r.scores?.task_achievement?.score??'—')}</div><div class="ielts-cm">${escHTML(r.scores?.task_achievement?.comment||'')}</div></div>
+      <div class="ielts-box"><div class="ielts-name">COHERENCE & COHESION</div><div class="ielts-sc">${escHTML(r.scores?.coherence?.score??'—')}</div><div class="ielts-cm">${escHTML(r.scores?.coherence?.comment||'')}</div></div>
+      <div class="ielts-box"><div class="ielts-name">LEXICAL RESOURCE</div><div class="ielts-sc">${escHTML(r.scores?.lexical?.score??'—')}</div><div class="ielts-cm">${escHTML(r.scores?.lexical?.comment||'')}</div></div>
+      <div class="ielts-box"><div class="ielts-name">GRAMMATICAL RANGE</div><div class="ielts-sc">${escHTML(r.scores?.grammar?.score??'—')}</div><div class="ielts-cm">${escHTML(r.scores?.grammar?.comment||'')}</div></div>
     </div>
     <div class="ielts-box" style="margin-bottom:12px">
       <div class="ielts-name">中式英文程度</div>
-      <div class="ielts-sc" style="font-size:20px">${r.scores?.chinese_style?.level||'—'}</div>
-      <div class="ielts-cm">${r.scores?.chinese_style?.comment||''}</div>
+      <div class="ielts-sc" style="font-size:20px">${escHTML(r.scores?.chinese_style?.level||'—')}</div>
+      <div class="ielts-cm">${escHTML(r.scores?.chinese_style?.comment||'')}</div>
     </div>
     <div style="font-size:12px;color:var(--faint)">字數：${wc} words</div>
   </div>
-  ${r.strengths?.length?`<div class="prac-card"><div class="card-lbl">${ic('check',14)} 優點</div>${r.strengths.map(s=>`<div class="str-item">${s}</div>`).join('')}</div>`:''}
-  ${r.improvements?.length?`<div class="prac-card"><div class="card-lbl">${ic('target',14)} 改進建議</div>${r.improvements.map(s=>`<div class="imp-item">${s}</div>`).join('')}</div>`:''}
-  ${r.overall_comment?`<div class="prac-card"><div class="card-lbl">${ic('message',14)} 整體評語</div><div class="use-t" style="line-height:1.8;color:var(--dim2)">${r.overall_comment}</div></div>`:''}
-  ${essay?`<div class="prac-card"><div class="card-lbl">${ic('pencil',14)} 你的作文</div><div class="use-t" style="line-height:1.8;color:var(--dim2);white-space:pre-wrap">${essay}</div></div>`:''}`;
+  ${r.strengths?.length?`<div class="prac-card"><div class="card-lbl">${ic('check',14)} 優點</div>${r.strengths.map(s=>`<div class="str-item">${escHTML(s)}</div>`).join('')}</div>`:''}
+  ${r.improvements?.length?`<div class="prac-card"><div class="card-lbl">${ic('target',14)} 改進建議</div>${r.improvements.map(s=>`<div class="imp-item">${escHTML(s)}</div>`).join('')}</div>`:''}
+  ${r.overall_comment?`<div class="prac-card"><div class="card-lbl">${ic('message',14)} 整體評語</div><div class="use-t" style="line-height:1.8;color:var(--dim2)">${escHTML(r.overall_comment)}</div></div>`:''}
+  ${essay?`<div class="prac-card"><div class="card-lbl">${ic('pencil',14)} 你的作文</div><div class="use-t" style="line-height:1.8;color:var(--dim2);white-space:pre-wrap">${escHTML(essay)}</div></div>`:''}`;
 }
 
 function renderEssayResult(essay,wc,r){
@@ -4372,7 +4548,7 @@ function saveEssayHistory(essay,wc,r){
     ts:Date.now()
   });
   lsSet('c_essay_hist',JSON.stringify(ESSAY_HISTORY));
-  syncToCloud();
+  syncToCloud('essayhist');
 }
 
 function renderEssayHome(){
@@ -4391,9 +4567,9 @@ function showEssayHistory(){
   ${ESSAY_HISTORY.length===0?`<div class="empty"><div class="empty-ico">${ic('history',44)}</div><div class="empty-h">還沒有紀錄</div><div class="empty-p">完成作文評分後會顯示在這裡</div></div>`
   :ESSAY_HISTORY.map((h,i)=>`
   <div class="hist-item" onclick="showEssayHistDetail(${i})">
-    <div class="hist-date">${new Date(h.ts).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>
-    <div class="essay-type" style="margin-bottom:6px">${h.type||''}</div>
-    <div class="hist-zh">${h.topic}</div>
+    <div class="hist-date">${fmtDT(h.ts)}</div>
+    <div class="essay-type" style="margin-bottom:6px">${escHTML(h.type||'')}</div>
+    <div class="hist-zh">${escHTML(h.topic)}</div>
     <div class="hist-ans">${h.wc} words</div>
     <div class="hist-badges">
       <span class="score-badge cefr-badge" style="color:${bandColor(h.band)};border-color:${bandColor(h.band)}">Band ${h.band}</span>
@@ -4411,9 +4587,9 @@ function showEssayHistDetail(i){
 /* ── 文法錯誤統計（由造句批改寫入，沒有獨立的文法練習頁） ── */
 let grammarStats=JSON.parse(lsGet('c_grammar_stats','{}'));
 let chinglishStats=JSON.parse(lsGet('c_chinglish_stats','{}'));
-let dashboardSummary=JSON.parse(lsGet('c_dashboard_summary','null')); // {ts,date,text}
+let dashInsights=(()=>{ try{ return cleanInsights(JSON.parse(lsGet('c_dashboard_summary','{}'))); }catch(e){ return {}; } })(); // 問 AI 的最近一次回答 {面向:{ts,text,basis}}
 let dashGran='day', dashLevel='all', dashMode='all';
-const DASH_SUMMARY_REFRESH_THRESHOLD=5;
+let dashFull=null; // 這次進儀表板時 loadFullHistory() 的結果：{rows} 或 {error}
 
 
 
@@ -4664,6 +4840,7 @@ async function onRecordingDone(blob){
   }catch(e){
     console.error('口說處理失敗:',e);
     recState='idle';
+    document.getElementById('gradeLive')?.remove();   // 串流畫到一半的批改要收掉，理由同 submitSent
     const body=document.getElementById('speakBody');
     if(body) body.insertAdjacentHTML('afterbegin',
       `<div class="err-box" style="display:block">${ic('xcircle',14)} ${escHTML(aiErrorMsg(e,'處理失敗，請重錄'))}</div>`);
@@ -4678,12 +4855,7 @@ async function finishTranslate(wavB64,seconds){
   const transcript=extractPron(stt).text.trim();
   if(!transcript) throw new Error('辨識不到任何內容');
 
-  speakStep('評發音…');
-  // 參考文字＝剛剛的轉錄稿。這是 REST 版沒有 unscripted 模式的變通做法，
-  // 盲點見本區塊開頭的說明。miscue 關掉：兩邊必然一致，開了只會產生假的 None。
-  const pron=extractPron(await azureSpeech({wavB64,referenceText:transcript}));
-
-  speakStep('批改內容…');
+  speakStep('評發音、批改中…');
   // 沿用打字那份 GRADE_SYSTEM（逐字相同才命中 prompt caching），
   // 口說專屬的規則放在 user 訊息——它每次都會變，本來就不該進 system。
   const userPrompt=`中文原句：「${q0.zh_sentence}」
@@ -4700,13 +4872,16 @@ ${q0.pos?`這個單字在這題指定的詞性：${posLabel(q0.pos)}\n`:''}學�
 
 請依照 system prompt 裡的規則批改這則口說翻譯，只輸出規定格式的純 JSON。`;
 
-  let r=null,lastErr=null;
-  for(let attempt=0;attempt<2;attempt++){
-    try{ r=parseJSON(await callClaude(userPrompt,attempt===0?GRADE_MAX_TOKENS:GRADE_MAX_TOKENS_RETRY,gradeModel(q0.level),GRADE_SYSTEM)); break; }
-    catch(e){ lastErr=e; if(e.code==='quota'||e.code==='auth'||e.code==='upstream') throw e; }
-  }
-  if(!r) throw lastErr||new Error('批改失敗');
-  await verifyTenseCorrections(r,transcript,q0.zh_sentence);
+  /* 發音評分跟 Claude 批改並行。批改只需要轉錄稿，不必等 Azure 的評分回來——
+     以前是三趟串行（轉錄 → 評分 → 批改），現在評分那一趟完全藏在批改的時間裡。
+     批改走 gradeAnswer（跟打字同一支：重打檢查、清洗、時態複查），並開串流把修正逐步畫在錄音區下面。
+     參考文字＝剛剛的轉錄稿。這是 REST 版沒有 unscripted 模式的變通做法，
+     盲點見本區塊開頭的說明。miscue 關掉：兩邊必然一致，開了只會產生假的 None。
+     代價：評分失敗時批改那趟已經在跑、已經計費（以前評分失敗就不會呼叫 Claude）。 */
+  const [pron,r]=await Promise.all([
+    azureSpeech({wavB64,referenceText:transcript}).then(extractPron),
+    gradeAnswer(q0,transcript,{userPrompt,onDelta:s=>renderGradingProgress(s,'recZone')}),
+  ]);
 
   recState='idle';
   renderSpeakResult({mode:'translate',q:q0,transcript,pron,content:r,seconds});
@@ -4790,12 +4965,13 @@ function upsertReadHist(){
   READ_HISTORY=READ_HISTORY.slice(0,READ_HIST_MAX);
   lsSet('c_read_hist',JSON.stringify(READ_HISTORY));
   clearTimeout(readHistPushTimer);
-  readHistPushTimer=setTimeout(async()=>{ await pullReadHist(); sbSet('readhist',JSON.stringify(READ_HISTORY)).catch(()=>{}); },3000);
+  readHistPushTimer=setTimeout(async()=>{ if(await pullReadHist()===false) return;   // 沒讀到雲端就不推，免得拿本機蓋掉別台的；本機那份還在，下次評分會再推
+    sbSet('readhist',JSON.stringify(READ_HISTORY)).catch(()=>{}); },3000);
 }
 // 合併雲端：同一篇取「已唸段數較多」的，一樣多取較新的；本機沒有的整篇帶進來
 async function pullReadHist(){
   try{
-    const raw=await sbGet('readhist'); if(!raw) return;
+    const raw=await sbGet('readhist'); if(raw===undefined) return false; if(!raw) return true;
     const remote=JSON.parse(raw); if(!Array.isArray(remote)) return;
     const byId=new Map(READ_HISTORY.map(x=>[x.id,x])); let changed=false;
     for(const r of remote){
@@ -5028,12 +5204,12 @@ async function startSpeak(){
   const body=document.getElementById('speakBody');
   body.innerHTML=`<div class="loader" style="display:block"><div class="spin"></div><div class="loader-t">Claude 出題中...</div></div>`;
   try{
-    // 出題完全沿用造句那一套，連預抓的存貨都共用——題目跟「怎麼作答」無關
+    // 出題完全沿用造句那一套（takeReadyQuestion／awaitQuestion），連預抓的存貨都共用——題目跟「怎麼作答」無關。
+    // 以前這裡直接拿 prefetchQ 用、也沒有 markServed，是繞過精通過濾器與今日去重的後門。
     const qLevel=curLevel;
-    let q=prefetchQ[qLevel];
-    if(q){ delete prefetchQ[qLevel]; savePrefetch(); }
-    else q=await buildQuestion(qLevel);
+    const q=takeReadyQuestion(qLevel)||await awaitQuestion(qLevel);
     curSpeakQ=q; lastSentWord=q.word;
+    markServed(q.level,q.word);   // 題目一上畫面就算出過，不等批改結果（跟 useQuestion 同一條規則）
     renderSpeakQ();
     setTimeout(()=>{ if(curSpeakQ&&curSpeakQ.level===qLevel) schedulePrefetch(qLevel); },600);
   }catch(e){
@@ -5053,9 +5229,9 @@ function renderSpeakQ(){
       <div class="prac-word-badge">${ic('tag',13)} ${curSpeakQ.word}${curSpeakQ.pos?` <span class="prac-word-pos">${posLabel(curSpeakQ.pos)}</span>`:''}</div>
       <button class="btn play" onclick="playW('${curSpeakQ.word}','${curSpeakQ.audioURL}')">${ic('volume',16)}</button>
     </div>
-    ${(showTranslation&&curSpeakQ.translation)?`<div class="sent-def">${ic('translate',13)} ${curSpeakQ.translation}</div>`:''}
-    <div class="prac-zh">${curSpeakQ.zh_sentence}</div>
-    ${curSpeakQ.hint?`<div class="prac-hint">${ic('bulb',13)} 提示：${curSpeakQ.hint}</div>`:''}
+    ${(showTranslation&&curSpeakQ.translation)?`<div class="sent-def">${ic('translate',13)} ${escHTML(curSpeakQ.translation)}</div>`:''}
+    <div class="prac-zh">${escHTML(curSpeakQ.zh_sentence)}</div>
+    ${curSpeakQ.hint?`<div class="prac-hint">${ic('bulb',13)} 提示：${escHTML(curSpeakQ.hint)}</div>`:''}
   </div>
   <div id="recZone"></div>`;
   renderRecUI();
@@ -5224,14 +5400,14 @@ function renderSpeakResult(res){
     <div style="font-size:11px;color:var(--faint);margin-top:8px">${res.seconds.toFixed(1)} 秒</div>
   </div>
   ${pronCardHTML(res.pron,{player:true,refText:res.pron.text,note:'⚠️ 翻譯模式的參考文字是「你被聽成什麼」，所以唸錯到變成另一個字的情況這裡看不出來。想要完全可信的發音分數，用下面的按鈕改唸正確版本。'})}
-  ${sentResultHTML(res.q.word,res.q.zh_sentence,res.pron.text,res.q.definition,res.q.translation,res.q.level,res.content,{spoken:true,target:res.q.target})}
+  ${sentResultHTML(res.q.word,res.q.zh_sentence,res.pron.text,res.q.definition,res.q.translation,res.q.level,res.content,{spoken:true,target:res.q.target,pos:res.q.pos})}
   ${res.content.corrected_sentence?`<button class="prac-submit" style="margin-top:10px" onclick="readAloudFrom(${JSON.stringify(res.content.corrected_sentence).replace(/"/g,'&quot;')})">${ic('mic',14)} 唸唸看正確版本</button>`:''}
   <button class="next-btn" style="margin-top:8px" onclick="startSpeak()">下一題 →</button>`;
 }
 
 /* ── 口說歷史 ── */
 let speakHistTab='read';
-function fmtDT(ts){ return new Date(ts).toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}); }
+function fmtDT(ts){ return DT_FMT.format(new Date(ts)); }
 function showSpeakHistory(tab){
   if(recState!=='idle'){ toast('請先結束目前的錄音'); return; }
   if(tab) speakHistTab=tab;
@@ -5318,6 +5494,7 @@ function saveSpeakHistory({q,transcript,content,pron,seconds}){
     natural_en:q.natural_en||'', time_frame:q.time_frame||'', time_cue:q.time_cue||'', time_issue:q.time_issue??null,   // 批改時態用的基準，留著才查得到被扣分的那題當時設定了什麼
     qAttempt:q.qAttempt||0, qUnverified:!!q.qUnverified, questionFlawed:!!content.questionFlawed,
     qReview:q.qReview||[],
+    pos:q.pos||'',
     userAns:transcript, cefr:content.cefr,
     chinglish_percent:content.chinglish_percent, grammar_accuracy:content.grammar_accuracy,
     corrected_sentence:content.corrected_sentence, corrections:content.corrections||[],
@@ -5337,7 +5514,7 @@ function saveSpeakHistory({q,transcript,content,pron,seconds}){
   if(!dailyLevelCount.byLevel[q.level]) dailyLevelCount.byLevel[q.level]=[];
   if(!dailyLevelCount.byLevel[q.level].includes(q.word)) dailyLevelCount.byLevel[q.level].push(q.word);
   lsSet('c_daily_level',JSON.stringify(dailyLevelCount));
-  syncToCloud();
+  syncToCloud('dailylevel');
   pushSentHistory();
 }
 
@@ -5366,9 +5543,10 @@ function linkifyWords(text){
   if(!text) return text;
   return text.split(/(\s+)/).map(tok=>{
     const clean=tok.replace(/^[^a-zA-Z']+|[^a-zA-Z']+$/g,'');
-    if(!clean||clean.length<2) return tok;
+    // tok 先過 escHTML 再包 span：clean 只含字母與撇號，escHTML 不會動到它，replace 仍找得到
+    if(!clean||clean.length<2) return escHTML(tok);
     const esc=clean.replace(/'/g,"\\'");
-    return tok.replace(clean,`<span class="lookup-word" onclick="quickLookup('${esc}')">${clean}</span>`);
+    return escHTML(tok).replace(clean,`<span class="lookup-word" onclick="quickLookup('${esc}')">${clean}</span>`);
   }).join('');
 }
 function lookupToast(msg){
