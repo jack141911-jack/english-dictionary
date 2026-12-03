@@ -115,7 +115,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-
 
 /* 等級選擇：分段式控制項（CEFR A1-C2） */
 .seg{display:flex;background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:3px;gap:2px;margin-top:12px;margin-bottom:14px}
-.seg-item{flex:1;text-align:center;padding:8px 0;font-size:13px;font-weight:600;color:var(--dim);border-radius:8px;cursor:pointer;transition:all .15s;font-variant-numeric:tabular-nums}
+.seg-item{flex:1;border:0;background:transparent;font-family:inherit;text-align:center;padding:8px 0;font-size:13px;font-weight:600;color:var(--dim);border-radius:8px;cursor:pointer;transition:all .15s;font-variant-numeric:tabular-nums}
 .seg-item.on{background:var(--accent-wash-strong);color:var(--accent-lighter)}
 
 /* ── SETTINGS ── */
@@ -408,6 +408,7 @@ body{font-family:var(--sans)}
 .tbl th{font:500 11px var(--sans);letter-spacing:.12em;color:var(--faint);text-align:right;padding:0 0 8px;border-bottom:1px solid var(--text)}
 .tbl td{font:600 20px var(--serif);text-align:right;padding:13px 0;border-bottom:1px solid var(--border);font-variant-numeric:lining-nums tabular-nums}
 .tbl td:first-child,.tbl th:first-child{text-align:left}.tbl td b{font:600 18px var(--zh-serif)}
+.ins-tbl{margin-top:14px}.ins-tbl td{font:600 15px var(--serif);padding:9px 0 9px 10px}.ins-tbl th{padding-left:10px;letter-spacing:.04em;white-space:nowrap}.ins-tbl td:first-child{font:500 13px var(--sans);color:var(--text-soft);padding-left:0;line-height:1.5}.ins-tbl th:first-child{padding-left:0}.ins-tbl td:nth-child(4){font:500 12px var(--sans);white-space:nowrap}
 .tbl td.g{color:var(--good)}.tbl td.m{color:var(--mid)}.tbl td.b{color:var(--bad)}
 .tbn{font:12px/1.7 var(--sans);color:var(--faint);margin-top:10px}
 .fam-bar,.lvl-bar{border-radius:0;height:6px;background:var(--border)}.fam-bar-fill,.lvl-bar-fill{border-radius:0}
@@ -3804,168 +3805,254 @@ function aggregateTrend(buckets,keyFn,level,mode,source=SENT_HISTORY){
   });
 }
 
-/* ── Dashboard：問 AI ──────────────────────────────────────────────────
-   2026-12-03 起取代「近 14 天 AI 學習總結」。舊的會在進儀表板時自動生成；Jack 要的是
-   **沒有點「詢問」就不呼叫 AI**，而且能選想看的面向。所以這一區只有 askInsight() 會呼叫 callClaude，
-   而它只掛在按鈕的 onclick 上——不要在開 App、進儀表板、選面向的路徑上呼叫它。
+/* ── Dashboard：最近表現＋問 AI ────────────────────────────────────────
+   兩個視角（2026-12-03，Jack 看過 500 句／100 題／各級自比的真實數字後定的）：
+   - now：最新 100 題的整體表現，對照同級更早的平均（平常水準）
+   - half：最新 50 題 vs 上一個 50 題
+   數字由程式算、直接顯示，不花 AI。**沒有點「詢問」就不呼叫 AI**：只有 askInsight() 會呼叫 callClaude，
+   而它只掛在按鈕的 onclick 上——不要在開 App、進儀表板、切等級／視角／面向的路徑上呼叫它。
 
-   「有沒有進步」由程式算好再交給模型解讀，不讓模型自己從一堆紀錄裡心算。比較只變動「時間」一個變因：
+   每一級只跟自己比，而且只變動「時間」一個變因：
    - 同一個等級：換到更難的等級分數本來就會掉，混在一起會把升級說成退步
-   - 只看每個字當天的第一次作答：改寫重送是看過答案才寫的，分數必然比較好
-   - 只看打字：口說另有一套寬容規則 */
-const INSIGHT_GROUP=50;      // 最近 N 個字 vs 再往前 N 個字
-const INSIGHT_MIN=5;         // 少於這個數就不值得問，直接講題數不夠，不花 AI 額度
-const INSIGHT_MIN_COMPARE=10;// 每一組至少要有這麼多字才比較前後
-let insightSel=null;         // 目前選的面向
+   - 只看每題的第一次作答：改寫重送是看過批改才寫的，分數必然比較好
+   - 只看打字：口說另有一套寬容規則
+   - 只看 INSIGHT_SINCE 之後：8/31 換了批改模型與規則，標準變嚴（B1 平均 85 → 69），跨過去比會誤判成退步。
+     以後再大改批改標準，這個日期要跟著往後移
+   「比平常好／進步」要超過正常波動才算（compareMeans），不讓模型自己從一堆紀錄裡心算。 */
+const INSIGHT_SINCE=Date.parse('2026-09-01T00:00:00+08:00');
+const INSIGHT_NOW=100, INSIGHT_HALF=50;
+const INSIGHT_MIN=5;          // 少於這麼多題就不值得看
+const INSIGHT_MIN_COMPARE=10; // 兩個 50 題：每組至少要有這麼多題才比
+const INSIGHT_MIN_BASE=30;    // 「平常」至少要有這麼多題才當基準
+let insightSel=null, insightView='now', insightLv=null;   // 面向、視角、等級
+let insightCache={};          // 等級 → {firsts} 或 {error} 或 {loading}；每次進儀表板重抓
 const insightBusy={}, insightErr={};
+const insightKey=()=>`${insightLv}|${insightView}|${insightSel}`;
 
-function insightNewCount(saved){ return SENT_HISTORY.filter(h=>histMode(h)==='typed'&&h.ts>saved.ts).length; }
-
-function insightLevel(){
+function insightLevels(){
+  const has=new Set((dashFull?.rows||SENT_HISTORY).filter(h=>h.level&&histMode(h)==='typed'&&h.ts>=INSIGHT_SINCE).map(h=>h.level));
+  return PRACTICE_LEVELS.filter(l=>has.has(l));
+}
+function defaultInsightLevel(){
   // 最近 50 筆打字紀錄裡最多的等級＝現在主要在練的那一級
-  const n={};
-  for(const h of SENT_HISTORY.filter(h=>h.level&&histMode(h)==='typed').slice(0,50)) n[h.level]=(n[h.level]||0)+1;
-  return Object.keys(n).sort((a,b)=>n[b]-n[a])[0]||curLevel;
+  const n={}, ok=insightLevels();
+  for(const h of SENT_HISTORY.filter(h=>ok.includes(h.level)&&histMode(h)==='typed').slice(0,50)) n[h.level]=(n[h.level]||0)+1;
+  return Object.keys(n).sort((a,b)=>n[b]-n[a])[0]||ok[ok.length-1]||null;
 }
 
 // 修正說明、自然說法、用字提醒本機索引沒有，向伺服器拿；只取用得到的欄位。失敗要丟出去，不可以回空陣列當成沒練過。
+const INSIGHT_FETCH=1000;   // PostgREST 一次最多 1000 筆；平均一題約 2-3 句，足夠最新 100 題加上平常水準
 async function fetchInsightRows(level){
   const t=await authToken(); if(!t) throw new AIError('auth','請重新登入');
-  const sel='ts_ms,word,user_ans,cefr,grammar_accuracy,chinglish_percent,corrections,chinglish_issues,zh_sentence:payload->>zh_sentence,note:payload->>precision_note,flawed:payload->>questionFlawed,mode:payload->>mode';
-  const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${encodeURIComponent(sel)}&level=eq.${encodeURIComponent(level)}&order=ts_ms.desc&limit=500`,
+  const sel='ts_ms,word,user_ans,grammar_accuracy,chinglish_percent,corrections,chinglish_issues,zh_sentence:payload->>zh_sentence,note:payload->>precision_note,flawed:payload->>questionFlawed';
+  const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${encodeURIComponent(sel)}&level=eq.${encodeURIComponent(level)}&ts_ms=gte.${INSIGHT_SINCE}&or=(payload->>mode.is.null,payload->>mode.neq.spoken)&order=ts_ms.desc&limit=${INSIGHT_FETCH}`,
     {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`},signal:AbortSignal.timeout(15000)});
   if(!r.ok) throw new Error(`讀取練習紀錄失敗，伺服器回應 ${r.status}`);
   return r.json();
 }
-
-// 每個字當天的第一次作答，新到舊
+// 每題（同一天的同一個字）的第一次作答，新到舊；題目本身有問題的剔除，它的批改結果不可信
 function firstAttempts(rows){
   const first=new Map();
-  for(const h of [...rows].sort((a,b)=>a.ts_ms-b.ts_ms)){
-    if(h.mode==='spoken') continue;
-    const k=taipeiDateStr(h.ts_ms)+'|'+h.word;
-    if(!first.has(k)) first.set(k,h);
+  for(const h of [...rows].sort((a,b)=>a.ts_ms-b.ts_ms)){ const k=taipeiDateStr(h.ts_ms)+'|'+h.word; if(!first.has(k)) first.set(k,h); }
+  const a=[...first.values()];
+  if(rows.length>=INSIGHT_FETCH) a.shift();   // 最舊那題可能剛好被筆數上限切斷，留下的是改寫而不是第一次
+  return a.filter(h=>h.flawed!=='true').reverse();
+}
+async function loadInsightLevel(level){
+  const cache=insightCache;   // 抓回來時若已重新進儀表板或換帳號，寫進舊的那份，不會污染新的
+  if(!level||cache[level]?.loading||cache[level]?.firsts) return;
+  cache[level]={loading:true}; renderInsight();
+  try{ cache[level]={firsts:firstAttempts(await fetchInsightRows(level))}; }
+  catch(e){
+    console.error('loadInsightLevel:',e);
+    cache[level]={error:e?.name==='TimeoutError'?'讀取練習紀錄逾時':e instanceof TypeError?'網路連線失敗，讀不到練習紀錄':(e?.message||String(e))};
   }
-  return [...first.values()].filter(h=>h.flawed!=='true').reverse();   // 題目本身有問題的不算
+  if(cache===insightCache) renderInsight();
 }
 
 // 兩組平均的差，有沒有大過正常波動（差距 > 2 倍標準誤）。lowerIsBetter：中式英文、錯誤數是越低越好
 function compareMeans(before,recent,lowerIsBetter){
   const st=a=>{ const m=a.reduce((s,x)=>s+x,0)/a.length; return {m,v:a.length>1?a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1):0}; };
   const b=st(before), r=st(recent), d=r.m-b.m, se=Math.sqrt(b.v/before.length+r.v/recent.length);
-  const real=Math.abs(d)>2*se&&d!==0;
-  return {before:+b.m.toFixed(1),recent:+r.m.toFixed(1),verdict:!real?'持平（差距在正常波動內）':(d<0)===!!lowerIsBetter?'進步':'退步'};
+  return Math.abs(d)>2*se&&d!==0 ? ((d<0)===!!lowerIsBetter?'better':'worse') : 'same';
 }
 
-function buildInsightData(level,rows){
-  const all=firstAttempts(rows).slice(0,INSIGHT_GROUP*2);
-  const size=Math.min(INSIGHT_GROUP,Math.floor(all.length/2));
-  const canCompare=size>=INSIGHT_MIN_COMPARE;
-  const recent=canCompare?all.slice(0,size):all.slice(0,INSIGHT_GROUP);
-  const before=canCompare?all.slice(size,size*2):[];
-  const grammarOf=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category!==UNCLASSIFIED_CAT);
-  const wordingOf=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category===UNCLASSIFIED_CAT);
-  const nums=(arr,k)=>arr.map(h=>h[k]).filter(v=>typeof v==='number');
-  const cmp=(f,low)=>{ const b=f(before), r=f(recent); return b.length&&r.length?compareMeans(b,r,low):null; };
-  // 同一類文法錯誤各出現在幾題（同一題犯兩次只算一題）
-  const catCount=arr=>{ const m={}; for(const h of arr) for(const c of new Set(grammarOf(h).map(c=>c.category))) m[c]=(m[c]||0)+1; return m; };
-  const cb=catCount(before), cr=catCount(recent);
-  const cats=[...new Set([...Object.keys(cb),...Object.keys(cr)])]
-    .map(c=>({category:c,before:canCompare?(cb[c]||0):null,recent:cr[c]||0}))
-    .sort((a,b)=>(b.recent+(b.before||0))-(a.recent+(a.before||0))).slice(0,8);
-  const ex=(h,c)=>({date:taipeiDateStr(h.ts_ms),sentence:h.user_ans,wrong:c.error,fix:c.fix,why:c.why,category:c.category});
-  return {level,n:all.length,size:recent.length,canCompare,recent,before,
-    grammarAcc:cmp(a=>nums(a,'grammar_accuracy')), grammarErr:cmp(a=>a.map(h=>grammarOf(h).length),true),
-    chinglish:cmp(a=>nums(a,'chinglish_percent'),true), wordingErr:cmp(a=>a.map(h=>wordingOf(h).length+(h.chinglish_issues||[]).length),true),
-    avgGrammar:nums(recent,'grammar_accuracy'), cats,
-    grammarEx:recent.flatMap(h=>grammarOf(h).map(c=>ex(h,c))),
-    wordingEx:recent.flatMap(h=>[...wordingOf(h).map(c=>ex(h,c)),
-      ...(h.chinglish_issues||[]).map(c=>({date:taipeiDateStr(h.ts_ms),sentence:h.user_ans,wrong:c.phrase,fix:c.natural,why:c.why,category:c.type}))]),
-    notes:recent.filter(h=>h.note).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))};
+const insightGrammar=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category&&c.category!==UNCLASSIFIED_CAT);
+const insightWording=h=>[...(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&(!c.category||c.category===UNCLASSIFIED_CAT)),
+  ...(h.chinglish_issues||[]).map(c=>({error:c.phrase,fix:c.natural,why:c.why}))];
+const INSIGHT_METRICS=[
+  {label:'文法正確度',unit:'%',of:h=>h.grammar_accuracy},
+  {label:'每題文法錯誤',low:true,of:h=>insightGrammar(h).length},
+  {label:'中式英文比例',unit:'%',low:true,of:h=>h.chinglish_percent},
+  {label:'每題用字問題',low:true,of:h=>insightWording(h).length},
+];
+const INSIGHT_VIEWS={
+  now:{tab:'最新 100 題整體',verdict:{better:'比平常好',worse:'比平常差',same:'差不多'}},
+  half:{tab:'最新 50 vs 上一個 50',verdict:{better:'進步',worse:'退步',same:'持平'}},
+};
+
+// 回傳 null＝題數不夠看這個視角
+function buildInsightData(level,view,firsts){
+  const latest=firsts.slice(0,INSIGHT_NOW), older=firsts.slice(INSIGHT_NOW);
+  let cur=latest, base=older;
+  if(view==='half'){
+    const size=Math.min(INSIGHT_HALF,Math.floor(latest.length/2));
+    if(size<INSIGHT_MIN_COMPARE) return null;
+    cur=latest.slice(0,size); base=latest.slice(size,size*2);
+  }else{
+    if(cur.length<INSIGHT_MIN) return null;
+    if(base.length<INSIGHT_MIN_BASE) base=[];
+  }
+  const V=INSIGHT_VIEWS[view].verdict, mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
+  const row=(label,unit,low,of,digits)=>{
+    const val=a=>a.map(of).filter(v=>typeof v==='number'), b=val(base), c=val(cur);
+    const v=b.length&&c.length?compareMeans(b,c,low):null;
+    // 兩組 50 題的比較另附平常水準：上一組剛好特別差時，「進步」可能只是回到平常
+    const u=view==='half'&&older.length>=INSIGHT_MIN_BASE?val(older):[];
+    return {label,unit:unit||'',...(u.length?{usual:+mean(u).toFixed(digits)}:{}),base:b.length?+mean(b).toFixed(digits):null,cur:c.length?+mean(c).toFixed(digits):null,v,verdict:v?V[v]:null};
+  };
+  // 各類文法錯誤：出錯的題目佔幾 %（同一題犯兩次只算一題）
+  const cats=[...new Set([...cur,...base].flatMap(h=>insightGrammar(h).map(c=>c.category)))]
+    .map(c=>row(c,'%',true,h=>insightGrammar(h).some(x=>x.category===c)?100:0,0))
+    .sort((a,b)=>(b.cur+(b.base||0))-(a.cur+(a.base||0))).slice(0,6);
+  const range=a=>a.length?`${taipeiDateStr(a[a.length-1].ts_ms)}～${taipeiDateStr(a[0].ts_ms)}`:'';
+  return {level,view,cur,base,usualN:view==='half'&&older.length>=INSIGHT_MIN_BASE?older.length:0,curRange:range(cur),baseRange:range(base),last:firsts[0].ts_ms,
+    metrics:INSIGHT_METRICS.map(m=>row(m.label,m.unit,m.low,m.of,1)),cats};
 }
 
-// 重複犯：同一類錯誤出現在 2 題以上，每類附最近 3 個例子
-function repeatedGroups(d){
+// 從新到舊平均抽 n 個，讓例子涵蓋整段期間，而不是全部來自最近幾天
+function spread(a,n){ return a.length<=n?a:Array.from({length:n},(_,i)=>a[Math.round(i*(a.length-1)/(n-1))]); }
+const insightEx=(h,c)=>({date:taipeiDateStr(h.ts_ms),sentence:h.user_ans,wrong:c.error,fix:c.fix,why:c.why});
+// 每一類文法錯誤出現在幾題，附例句（一題只取一個）。minQ：至少出現在幾題才列
+function grammarGroups(list,maxCats,perCat,minQ){
   const m=new Map();
-  for(const e of d.grammarEx){ if(!m.has(e.category)) m.set(e.category,[]); const a=m.get(e.category); if(!a.some(x=>x.sentence===e.sentence)) a.push(e); }
-  return [...m].filter(([,a])=>a.length>1).sort((a,b)=>b[1].length-a[1].length).slice(0,4)
-    .map(([category,a])=>({category,questions:a.length,examples:a.slice(0,3).map(({sentence,wrong,fix})=>({sentence,wrong,fix}))}));
+  for(const h of list) for(const c of insightGrammar(h)){
+    if(!m.has(c.category)) m.set(c.category,new Map());
+    const g=m.get(c.category); if(!g.has(h.ts_ms)) g.set(h.ts_ms,insightEx(h,c));
+  }
+  return [...m].filter(([,g])=>g.size>=minQ).sort((a,b)=>b[1].size-a[1].size).slice(0,maxCats)
+    .map(([category,g])=>({category,questions:g.size,examples:spread([...g.values()],perCat)}));
 }
+const wordingList=list=>list.flatMap(h=>insightWording(h).map(c=>insightEx(h,c)));
 
 const INSIGHT_ASPECTS={
   grammar:{label:'文法的進步',
-    data:d=>({文法正確度平均:d.grammarAcc,每題文法錯誤數:d.grammarErr,各類文法錯誤出現在幾題:d.cats,最近的文法錯誤:d.grammarEx.slice(0,12)}),
-    ask:'學生想知道自己的文法有沒有進步。先直接回答整體是進步、退步還是持平，再講哪一類文法錯誤明顯變少、哪一類還沒改善，各用一個學生自己的句子說明。'},
+    data:d=>({整體:d.metrics.slice(0,2),各類文法錯誤:d.cats,最新這組的例句:grammarGroups(d.cur,6,4,1),...(d.view==='half'?{上一組的例句:grammarGroups(d.base,4,2,1)}:{})}),
+    ask:'學生想知道自己的文法表現。先照 verdict 直接回答整體狀況，再講哪一類文法錯誤有改善、哪一類最需要處理，各用一個學生自己的句子說明。'},
   fluency:{label:'用字的流暢度',
-    data:d=>({中式英文比例平均:d.chinglish,每題用字問題數:d.wordingErr,最近的用字問題:d.wordingEx.slice(0,12),批改時的用字提醒:d.notes.slice(0,10)}),
-    ask:'學生想知道自己的用字自不自然、流不流暢。只談選字、搭配詞、是否像母語者會說的話，不要談時態、冠詞這類文法。先直接回答整體狀況，再從資料裡歸納出一到兩個共同的用字習慣，各引用學生的句子，並給出更自然的說法。'},
+    data:d=>({整體:d.metrics.slice(2),最新這組的用字問題:spread(wordingList(d.cur),25),...(d.view==='half'?{上一組的用字問題:spread(wordingList(d.base),8)}:{}),批改時的用字提醒:spread(d.cur.filter(h=>h.note),12).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))}),
+    ask:'學生想知道自己的用字自不自然、流不流暢。只談選字、搭配詞、是否像母語者會說的話，不要談時態、冠詞這類文法。先照 verdict 直接回答整體狀況，再從資料裡歸納出一到兩個共同的用字習慣，各引用學生的句子，並給出更自然的說法。'},
   repeat:{label:'一直重複犯的錯',
-    data:d=>({重複出現的錯誤:repeatedGroups(d)}),
+    data:d=>({各類文法錯誤:d.cats,最新這組重複出現的錯誤:grammarGroups(d.cur,4,8,2)}),
     ask:'學生想知道自己一直重複犯哪些錯。挑最值得處理的一到兩類，講出這些句子背後共同的誤解是什麼，再給一個下次寫句子前可以自己檢查的簡單方法。'},
   next:{label:'接下來該練什麼',
-    data:d=>({各類文法錯誤出現在幾題:d.cats,重複出現的錯誤:repeatedGroups(d),最近的用字問題:d.wordingEx.slice(0,6)}),
-    ask:'學生想知道接下來該把力氣花在哪裡。只選一個最優先的重點，說明為什麼是它（用資料裡的次數），引用一個學生的句子，並給一個今天練習時就能照做的具體做法。'},
+    data:d=>({各類文法錯誤:d.cats,最新這組重複出現的錯誤:grammarGroups(d.cur,4,5,2),用字問題的例子:spread(wordingList(d.cur),10)}),
+    ask:'學生想知道接下來該把力氣花在哪裡。只選一個最優先的重點，說明為什麼是它（用資料裡的數字），引用一個學生的句子，並給一個今天練習時就能照做的具體做法。'},
 };
-// 只認得現行面向；2026-12-03 以前的舊格式 {ts,date,text,prev} 會被整份略過
-function cleanInsights(v){ const o={}; for(const k in INSIGHT_ASPECTS) if(v?.[k]?.ts&&v[k].text) o[k]=v[k]; return o; }
-function mergeInsights(a,b){ const o={}; for(const k in INSIGHT_ASPECTS){ const x=a[k],y=b[k]; if(x||y) o[k]=!y||(x&&x.ts>=y.ts)?x:y; } return o; }
+// 回答存成 {「等級|視角|面向」:{ts,text,basis,last}}。認不得的 key（更早的格式）整份略過
+function cleanInsights(v){
+  const o={};
+  for(const k of Object.keys(v||{}).sort()){ const [l,w,a,x]=k.split('|'); if(x===undefined&&PRACTICE_LEVELS.includes(l)&&INSIGHT_VIEWS[w]&&INSIGHT_ASPECTS[a]&&v[k]?.ts&&v[k].text) o[k]=v[k]; }
+  return o;
+}
+function mergeInsights(a,b){ const o={}; for(const k of [...new Set([...Object.keys(a),...Object.keys(b)])].sort()){ const x=a[k],y=b[k]; o[k]=!y||(x&&x.ts>=y.ts)?x:y; } return o; }
 
-function insightPrompt(key,d){
-  const A=INSIGHT_ASPECTS[key];
+function insightPrompt(aspect,d){
+  const A=INSIGHT_ASPECTS[aspect], n=d.cur.length, b=d.base.length;
+  const scope=d.view==='half'
+    ?`cur 是最新 ${n} 題（${d.curRange}），base 是上一個 ${b} 題（${d.baseRange}）。${d.usualN?`usual 是再更早 ${d.usualN} 題的平均，代表平常水準；如果是上一組特別差、這一組只是回到 usual 附近，要明講是回到平常，不要說成大幅進步。`:''}`
+    :`cur 是最新 ${n} 題的整體表現（${d.curRange}）。${b?`base 是更早 ${b} 題的平均（${d.baseRange}），代表學生平常的水準。`:'更早的題數不夠，沒有平常水準可以對照。'}`;
   return `你是英語學習教練，回答學生對自己練習狀況的提問。
 
-資料範圍：學生在 ${levelLabel(d.level)} 等級的中翻英造句，只計每個字當天第一次作答。recent 是最近 ${d.size} 個字${d.canCompare?`，before 是再往前 ${d.before.length} 個字`:'；題數還不夠跟更早比較，所以沒有前後對照'}。
-verdict 是程式依統計波動判定的結果，照它講，不要自己推翻，也不要把「持平」說成進步或退步。
+資料範圍：學生在 ${levelLabel(d.level)} 等級的中翻英造句，只計每題第一次作答，不含看過批改後的改寫。${scope}
+「各類文法錯誤」的 cur 和 base 是出錯的題目佔百分之幾；questions 是題數。
+verdict 是程式依統計波動判定的結果，照它講，不要自己推翻。verdict 是「持平」或「差不多」的，就算數字有高低也不可以說成變好或變差。
 
-${JSON.stringify(A.data(d))}
+${JSON.stringify(A.data(d),(k,v)=>k==='v'?undefined:v)}
 
 ${A.ask}
 
 要求：
-1. 繁體中文，3-5 句，像老師當面講，連貫的一段話。不要條列、標題、markdown。
+1. 繁體中文，3-5 句，像老師當面講，連貫的一段話。不要條列、標題、markdown，也不要出現 cur、base、usual、verdict 這些欄位名稱。
 2. 引用學生的句子要逐字照抄，用「」框起來。只能用上面資料裡有的句子和數字，不可以自己編。
-3. 資料不足以回答的部分就直接說看不出來，不要硬講。${d.canCompare?'':'這次不能評論進步或退步。'}
+3. 資料不足以回答的部分就直接說看不出來，不要硬講。${b?'':'這次不能評論進步或退步。'}
 4. 不要用「繼續保持」「更上一層樓」「越來越道地」這類套話。
 5. 只輸出這段話本身。`;
 }
-function insightBasis(d){ return `根據 ${levelLabel(d.level)} 最近 ${d.size} 個字${d.canCompare?`與之前 ${d.before.length} 個字`:''}的第一次作答`; }
+function insightBasis(d){ return d.view==='half'?`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題與上一個 ${d.base.length} 題`:`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題（${d.curRange}）`; }
 
 async function askInsight(){
-  const key=insightSel; if(!key||insightBusy[key]) return;
+  const key=insightKey(), aspect=insightSel, firsts=insightCache[insightLv]?.firsts;
+  if(!aspect||!firsts||insightBusy[key]) return;
+  const d=buildInsightData(insightLv,insightView,firsts); if(!d) return;
   insightBusy[key]=true; delete insightErr[key]; renderInsight();
   const uid=authSession?.user?.id;
   try{
-    const level=insightLevel();
-    const d=buildInsightData(level,await fetchInsightRows(level));
-    if(d.n<INSIGHT_MIN) throw new AIError('few',`${levelLabel(level)} 目前只有 ${d.n} 個字可以分析，至少練 ${INSIGHT_MIN} 個字再問`);
-    const ts=Date.now();   // 呼叫前就定下來：等待期間又練的題目要算「新的」
-    const text=(await callClaude(insightPrompt(key,d),700)).trim();
+    const text=(await callClaude(insightPrompt(aspect,d),700)).trim();
     if(!text) throw new Error('AI 沒有回傳內容');
     if(authSession?.user?.id!==uid) return;
-    dashInsights={...dashInsights,[key]:{ts,text,basis:insightBasis(d)}};
+    dashInsights={...dashInsights,[key]:{ts:Date.now(),text,basis:insightBasis(d),last:d.last}};
     lsSet('c_dashboard_summary',JSON.stringify(dashInsights));
     syncToCloud('dashboardsummary');
   }catch(e){
     console.error('askInsight:',e);
-    insightErr[key]=e?.code==='few'?e.message:e?.name==='TimeoutError'?'讀取練習紀錄逾時，請再試一次':aiErrorMsg(e,'這次沒有問成功，請再試一次');
+    insightErr[key]=aiErrorMsg(e,'這次沒有問成功，請再試一次');
   }finally{
     delete insightBusy[key]; renderInsight();
   }
 }
-function selectInsight(k){ insightSel=k; renderInsight(); }   // 只切換畫面，不呼叫 AI
+// 以下三個只切換畫面，不呼叫 AI
+function selectInsight(k){ insightSel=k; renderInsight(); }
+function setInsightView(v){ insightView=v; renderInsight(); }
+function setInsightLevel(l){ insightLv=l; renderInsight(); loadInsightLevel(l); }
+function retryInsight(){ delete insightCache[insightLv]; loadInsightLevel(insightLv); }
+
+function insightTableHTML(d){
+  const half=d.view==='half', hasBase=d.base.length>0;
+  const tr=r=>{
+    const col=r.v==='better'?'var(--good)':r.v==='worse'?'var(--bad)':'var(--faint)';
+    return `<tr><td>${escHTML(r.label)}</td>${hasBase?`<td style="color:var(--dim)">${r.base??'—'}${r.base==null?'':r.unit}</td>`:''}<td>${r.cur??'—'}${r.cur==null?'':r.unit}</td>${hasBase?`<td style="color:${col}">${r.verdict||'—'}</td>`:''}</tr>`;
+  };
+  const head=t=>`<thead><tr><th>${t}</th>${hasBase?`<th>${half?`上一個 ${d.base.length}`:'平常'}</th>`:''}<th>最新 ${d.cur.length}</th>${hasBase?'<th></th>':''}</tr></thead>`;
+  return `<table class="tbl ins-tbl">${head('整體')}<tbody>${d.metrics.map(tr).join('')}</tbody></table>
+    ${d.cats.length?`<table class="tbl ins-tbl" style="margin-top:18px">${head('出錯的題目比例')}<tbody>${d.cats.slice(0,5).map(tr).join('')}</tbody></table>`:''}
+    <div style="font-size:11px;color:var(--faint);line-height:1.7;margin-top:10px">${half
+      ?`最新 ${d.cur.length} 題：${d.curRange}<br>上一個 ${d.base.length} 題：${d.baseRange}`
+      :`最新 ${d.cur.length} 題：${d.curRange}${hasBase?`<br>平常：更早 ${d.base.length} 題的平均（${d.baseRange}）`:'<br>更早的題數還不夠，暫時沒有平常水準可以對照'}`}<br>只算每題第一次作答，不含改寫重送。${hasBase?`差距在正常波動內就算${half?'持平':'差不多'}。`:''}</div>`;
+}
 function renderInsight(){
   const el=document.getElementById('insightBox'); if(!el) return;   // 使用者已經離開儀表板
-  const k=insightSel, saved=k&&dashInsights[k], busy=k&&insightBusy[k];
-  const stale=saved&&insightNewCount(saved)===0;   // 上次問完之後沒有新紀錄，再問只會拿同一份資料重講一次
-  el.innerHTML=`
-    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${Object.entries(INSIGHT_ASPECTS).map(([id,a])=>
-      `<button class="filt ${id===k?'on':''}" onclick="selectInsight('${id}')">${a.label}</button>`).join('')}</div>
-    ${!k?`<div style="font-size:12px;color:var(--faint);line-height:1.7">選一個想看的面向，按「詢問」才會請 AI 分析。</div>`:`
+  const levels=insightLevels();
+  if(!insightLv){ el.innerHTML='<div style="font-size:12px;color:var(--faint);line-height:1.7">還沒有打字造句的紀錄，練幾題之後這裡會顯示你的表現。</div>'; return; }
+  const c=insightCache[insightLv]||{loading:true};
+  const d=c.firsts?buildInsightData(insightLv,insightView,c.firsts):null;
+  const chips=(list,on,fn)=>list.map(([id,t])=>`<button class="filt ${id===on?'on':''}" onclick="${fn}('${id}')">${t}</button>`).join('');
+  const note=t=>`<div style="font-size:13px;color:var(--dim);line-height:1.7;margin:14px 0 4px">${t}</div>`;
+  let body;
+  if(c.loading) body=note('讀取中…');
+  else if(c.error) body=`<div id="insightLoadErr" style="font-size:13px;color:var(--bad);line-height:1.7;margin:14px 0 10px">${escHTML(c.error)}</div><button class="filt" onclick="retryInsight()">再試一次</button>`;
+  else if(!d) body=note(insightView==='half'
+    ?`${levelLabel(insightLv)} 目前只有 ${c.firsts.length} 題，至少要 ${INSIGHT_MIN_COMPARE*2} 題才能分兩組比較。`
+    :`${levelLabel(insightLv)} 目前只有 ${c.firsts.length} 題，至少練 ${INSIGHT_MIN} 題才看得出表現。`);
+  else body=insightTableHTML(d);
+
+  let ask='';
+  const k=insightSel, key=insightKey(), saved=k&&dashInsights[key], busy=k&&insightBusy[key];
+  if(d||saved){
+    const stale=saved&&d&&saved.last===d.last;   // 上次問完之後沒有新題目，再問只會拿同一份資料重講一次
+    ask=`<div class="card-lbl" style="margin:24px 0 10px">問 AI</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px">${chips(Object.entries(INSIGHT_ASPECTS).map(([id,a])=>[id,a.label]),k,'selectInsight')}</div>
+    ${!k?`<div style="font-size:12px;color:var(--faint);line-height:1.7">選一個想看的面向，按「詢問」才會請 AI 分析上面這些題目。</div>`:`
     ${saved?`<div class="use-t" id="insightText" style="font-size:14px;color:var(--text-soft);line-height:1.8;white-space:pre-wrap">${escHTML(saved.text)}</div>
     <div style="font-size:11px;color:var(--faint);margin:8px 0 14px;line-height:1.6">${escHTML(saved.basis||'')}・${fmtDT(saved.ts)} 詢問</div>`:''}
-    ${insightErr[k]?`<div id="insightErr" style="font-size:13px;color:var(--bad);line-height:1.7;margin-bottom:10px">${escHTML(insightErr[k])}</div>`:''}
-    <button class="next-btn" id="insightAsk" onclick="askInsight()" ${busy||stale?'disabled style="opacity:.45;cursor:not-allowed"':''}>${busy?'分析中…':saved?'重新詢問':'詢問'}</button>
-    ${stale&&!busy?`<div style="font-size:11px;color:var(--faint);margin-top:8px">之後還沒有新的練習紀錄，練幾題再問會有新內容。</div>`:''}`}`;
+    ${insightErr[key]?`<div id="insightErr" style="font-size:13px;color:var(--bad);line-height:1.7;margin-bottom:10px">${escHTML(insightErr[key])}</div>`:''}
+    <button class="next-btn" id="insightAsk" onclick="askInsight()" ${busy||stale||!d?'disabled style="opacity:.45;cursor:not-allowed"':''}>${busy?'分析中…':saved?'重新詢問':'詢問'}</button>
+    ${stale&&!busy?`<div style="font-size:11px;color:var(--faint);margin-top:8px">${levelLabel(insightLv)} 之後還沒有新的題目，練幾題再問會有新內容。</div>`:''}`}`;
+  }
+  el.innerHTML=`
+    ${levels.length>1?`<div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px">${chips(levels.map(l=>[l,levelLabel(l)]),insightLv,'setInsightLevel')}</div>`:''}
+    <div class="seg" style="margin:12px 0 4px">${Object.entries(INSIGHT_VIEWS).map(([id,v])=>`<button class="seg-item ${id===insightView?'on':''}" style="font-size:12px" onclick="setInsightView('${id}')">${v.tab}</button>`).join('')}</div>
+    ${body}${ask}`;
 }
 
 /* ── Dashboard：文法錯誤分類展開清單 ── */
@@ -4143,9 +4230,9 @@ async function dashboardHTML(){
   const fullErrNote=full?'':`<p class="tbn">累計數字需要雲端的完整紀錄，目前讀不到（${escHTML(dashFull?.error||'尚未載入')}）。重新進入這一頁會再試一次。</p>`;
 
   return `
-  <!-- 問 AI：內容由 renderInsight() 畫。沒有按「詢問」就不會呼叫 AI -->
+  <!-- 最近表現＋問 AI：內容由 renderInsight() 畫。數字是程式算的，沒有按「詢問」就不會呼叫 AI -->
   <div class="prac-card" style="border-color:var(--accent-wash-strong)">
-    <div class="card-lbl">問 AI</div>
+    <div class="card-lbl">最近表現</div>
     <div id="insightBox"></div>
   </div>
 
@@ -4252,11 +4339,11 @@ async function showDashboard(){
   document.getElementById('pracBody').innerHTML=`<button class="back-btn" onclick="renderSentHome()">← 返回</button><div class="loader" id="dashLoading" style="display:block"><div class="spin"></div><div class="loader-t">計算中...</div></div>`;
   const loading=document.getElementById('dashLoading');
   dashFull=await loadFullHistory();
-  dashGran='day'; dashLevel='all'; dashMode='all'; insightSel=null;
+  dashGran='day'; dashLevel='all'; dashMode='all'; insightSel=null; insightView='now'; insightCache={}; insightLv=defaultInsightLevel();
   const html=await dashboardHTML();
   if(!loading.isConnected) return;   // 等待期間已經按返回或切走了，不要把畫面蓋回儀表板
   document.getElementById('pracBody').innerHTML=`<button class="back-btn" onclick="renderSentHome()">← 返回</button>`+html;
-  if(document.getElementById('dashTrendChart')){ renderInsight(); renderDashLevelChips(); renderDashTrend(); }
+  if(document.getElementById('dashTrendChart')){ renderInsight(); loadInsightLevel(insightLv); renderDashLevelChips(); renderDashTrend(); }
 }
 
 /* ── 造句歷史 ＋ 單字查詢 ──
@@ -4587,7 +4674,7 @@ function showEssayHistDetail(i){
 /* ── 文法錯誤統計（由造句批改寫入，沒有獨立的文法練習頁） ── */
 let grammarStats=JSON.parse(lsGet('c_grammar_stats','{}'));
 let chinglishStats=JSON.parse(lsGet('c_chinglish_stats','{}'));
-let dashInsights=(()=>{ try{ return cleanInsights(JSON.parse(lsGet('c_dashboard_summary','{}'))); }catch(e){ return {}; } })(); // 問 AI 的最近一次回答 {面向:{ts,text,basis}}
+let dashInsights=(()=>{ try{ return cleanInsights(JSON.parse(lsGet('c_dashboard_summary','{}'))); }catch(e){ return {}; } })(); // 問 AI 的最近一次回答 {「等級|視角|面向」:{ts,text,basis,last}}
 let dashGran='day', dashLevel='all', dashMode='all';
 let dashFull=null; // 這次進儀表板時 loadFullHistory() 的結果：{rows} 或 {error}
 
