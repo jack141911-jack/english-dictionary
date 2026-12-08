@@ -3819,7 +3819,7 @@ function aggregateTrend(buckets,keyFn,level,mode,source=SENT_HISTORY){
    - 只看 INSIGHT_SINCE 之後：8/31 換了批改模型與規則，標準變嚴（B1 平均 85 → 69），跨過去比會誤判成退步。
      以後再大改批改標準，這個日期要跟著往後移
    「比平常好／進步」要超過正常波動才算（compareMeans），不讓模型自己從一堆紀錄裡心算。 */
-const INSIGHT_SINCE=Date.parse('2026-09-01T00:00:00+08:00');
+const INSIGHT_SINCE=Date.parse('2026-09-01T00:00:00+08:00'), INSIGHT_SINCE_LABEL='9/1';
 const INSIGHT_NOW=100, INSIGHT_HALF=50;
 const INSIGHT_MIN=5;          // 少於這麼多題就不值得看
 const INSIGHT_MIN_COMPARE=10; // 兩個 50 題：每組至少要有這麼多題才比
@@ -3841,22 +3841,27 @@ function defaultInsightLevel(){
 }
 
 // 修正說明、自然說法、用字提醒本機索引沒有，向伺服器拿；只取用得到的欄位。失敗要丟出去，不可以回空陣列當成沒練過。
-const INSIGHT_FETCH=1000;   // PostgREST 一次最多 1000 筆；平均一題約 2-3 句，足夠最新 100 題加上平常水準
+// 「全部」視角要這一級 INSIGHT_SINCE 之後的每一句，所以一頁 1000 筆（PostgREST 上限）往回翻到底。
+// 用 ts_ms 往前翻（keyset）而不是 offset：翻頁途中又有新紀錄寫入，offset 會整批錯位
+const INSIGHT_FETCH=1000;
 async function fetchInsightRows(level){
   const t=await authToken(); if(!t) throw new AIError('auth','請重新登入');
   const sel='ts_ms,word,user_ans,grammar_accuracy,chinglish_percent,corrections,chinglish_issues,zh_sentence:payload->>zh_sentence,note:payload->>precision_note,flawed:payload->>questionFlawed';
-  const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${encodeURIComponent(sel)}&level=eq.${encodeURIComponent(level)}&ts_ms=gte.${INSIGHT_SINCE}&or=(payload->>mode.is.null,payload->>mode.neq.spoken)&order=ts_ms.desc&limit=${INSIGHT_FETCH}`,
-    {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`},signal:AbortSignal.timeout(15000)});
-  if(!r.ok) throw new Error(`讀取練習紀錄失敗，伺服器回應 ${r.status}`);
-  return r.json();
+  const out=[]; let before=null;
+  for(;;){
+    const r=await fetch(`${SB_URL}/rest/v1/sentence_history?select=${encodeURIComponent(sel)}&level=eq.${encodeURIComponent(level)}&ts_ms=gte.${INSIGHT_SINCE}${before?`&ts_ms=lt.${before}`:''}&or=(payload->>mode.is.null,payload->>mode.neq.spoken)&order=ts_ms.desc&limit=${INSIGHT_FETCH}`,
+      {headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`},signal:AbortSignal.timeout(15000)});
+    if(!r.ok) throw new Error(`讀取練習紀錄失敗，伺服器回應 ${r.status}`);
+    const page=await r.json(); out.push(...page);
+    if(page.length<INSIGHT_FETCH) return out;
+    before=page[page.length-1].ts_ms;
+  }
 }
 // 每題（同一天的同一個字）的第一次作答，新到舊；題目本身有問題的剔除，它的批改結果不可信
 function firstAttempts(rows){
   const first=new Map();
   for(const h of [...rows].sort((a,b)=>a.ts_ms-b.ts_ms)){ const k=taipeiDateStr(h.ts_ms)+'|'+h.word; if(!first.has(k)) first.set(k,h); }
-  const a=[...first.values()];
-  if(rows.length>=INSIGHT_FETCH) a.shift();   // 最舊那題可能剛好被筆數上限切斷，留下的是改寫而不是第一次
-  return a.filter(h=>h.flawed!=='true').reverse();
+  return [...first.values()].filter(h=>h.flawed!=='true').reverse();
 }
 async function loadInsightLevel(level){
   const cache=insightCache;   // 抓回來時若已重新進儀表板或換帳號，寫進舊的那份，不會污染新的
@@ -3871,10 +3876,28 @@ async function loadInsightLevel(level){
 }
 
 // 兩組平均的差，有沒有大過正常波動（差距 > 2 倍標準誤）。lowerIsBetter：中式英文、錯誤數是越低越好
+/* 平均值（文法正確度等）分三段（2026-12-08 起）：差距超過正常波動（1 倍標準誤）＝有進步，超過 2 倍＝明顯進步。
+   原本只有「超過 2 倍才算」，B1 的 50 vs 50 要差 7 分以上，Jack 70 → 77 只得到「持平」。查他的 B1 紀錄：
+   連續兩段 50 題漲 7 分以上的，下一段 50 題平均還比漲之前高 6.4 分（打亂順序的純運氣對照組幾乎全部掉回去），
+   也就是漲幅大多是真的，2 倍門檻把真的進步說成持平。代價是「有進步」這一段，純運氣也被判成進步的機會約 1/6，
+   所以 prompt 要求模型把它講成「有進步的跡象」，並用「最新 100 題 vs 平常」當確認。 */
 function compareMeans(before,recent,lowerIsBetter){
   const st=a=>{ const m=a.reduce((s,x)=>s+x,0)/a.length; return {m,v:a.length>1?a.reduce((s,x)=>s+(x-m)**2,0)/(a.length-1):0}; };
   const b=st(before), r=st(recent), d=r.m-b.m, se=Math.sqrt(b.v/before.length+r.v/recent.length);
-  return Math.abs(d)>2*se&&d!==0 ? ((d<0)===!!lowerIsBetter?'better':'worse') : 'same';
+  const k=se>0?Math.abs(d)/se:(d?Infinity:0);
+  if(k<=1) return 'same';
+  return ((d<0)===!!lowerIsBetter?'better':'worse')+(k>2?'2':'1');
+}
+/* 各類錯誤的「出錯題目比例」用 Fisher 精確檢定，只分「明顯」與「持平」兩種：
+   題數少時常態近似會誤判（50 題裡 0 題 vs 4 題，舊算法判退步，精確計算 p≈0.12），
+   而且一次比好幾類，用寬鬆門檻幾乎一定有一類碰巧被標出來。 */
+let lnFactCache=[0];
+function lnFact(n){ for(let i=lnFactCache.length;i<=n;i++) lnFactCache[i]=lnFactCache[i-1]+Math.log(i); return lnFactCache[n]; }
+function fisherP(a,n1,c,n2){   // a/n1 vs c/n2，雙尾
+  const K=a+c, N=n1+n2, lnC=(n,k)=>lnFact(n)-lnFact(k)-lnFact(n-k);
+  const pr=x=>Math.exp(lnC(n1,x)+lnC(n2,K-x)-lnC(N,K)), p0=pr(a);
+  let p=0; for(let x=Math.max(0,K-n2);x<=Math.min(n1,K);x++){ const q=pr(x); if(q<=p0*(1+1e-7)) p+=q; }
+  return Math.min(1,p);
 }
 
 const insightGrammar=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category&&c.category!==UNCLASSIFIED_CAT);
@@ -3886,9 +3909,13 @@ const INSIGHT_METRICS=[
   {label:'中式英文比例',unit:'%',low:true,of:h=>h.chinglish_percent},
   {label:'每題用字問題',low:true,of:h=>insightWording(h).length},
 ];
+const VERDICT_CHANGE={better2:'明顯進步',better1:'有進步',same:'持平',worse1:'有退步',worse2:'明顯退步'};
 const INSIGHT_VIEWS={
-  now:{tab:'最新 100 題整體',verdict:{better:'比平常好',worse:'比平常差',same:'差不多'}},
-  half:{tab:'最新 50 vs 上一個 50',verdict:{better:'進步',worse:'退步',same:'持平'}},
+  now:{tab:'最新 100 題',verdict:{better2:'明顯比平常好',better1:'比平常好',same:'差不多',worse1:'比平常差',worse2:'明顯比平常差'}},
+  half:{tab:'最新 50 vs 前 50',verdict:VERDICT_CHANGE},
+  // 「全部」底下兩種比法，共用頂層的「全部」那一格（INSIGHT_TABS）
+  ends:{tab:'全部',sub:'最早 100 vs 最新 100',verdict:VERDICT_CHANGE},
+  halves:{tab:'全部',sub:'前半 vs 後半',verdict:VERDICT_CHANGE},
 };
 
 // 回傳 null＝題數不夠看這個視角
@@ -3899,6 +3926,11 @@ function buildInsightData(level,view,firsts){
     const size=Math.min(INSIGHT_HALF,Math.floor(latest.length/2));
     if(size<INSIGHT_MIN_COMPARE) return null;
     cur=latest.slice(0,size); base=latest.slice(size,size*2);
+  }else if(view==='ends'||view==='halves'){
+    // ends：最早 100 vs 最新 100（不足 200 題就各取一半，不重疊）；halves：全部從中間切開（奇數時中間那題不算）
+    const size=view==='ends'?Math.min(INSIGHT_NOW,Math.floor(firsts.length/2)):Math.floor(firsts.length/2);
+    if(size<INSIGHT_MIN_COMPARE) return null;
+    cur=firsts.slice(0,size); base=firsts.slice(firsts.length-size);
   }else{
     if(cur.length<INSIGHT_MIN) return null;
     if(base.length<INSIGHT_MIN_BASE) base=[];
@@ -3913,10 +3945,17 @@ function buildInsightData(level,view,firsts){
   };
   // 各類文法錯誤：出錯的題目佔幾 %（同一題犯兩次只算一題）
   const cats=[...new Set([...cur,...base].flatMap(h=>insightGrammar(h).map(c=>c.category)))]
-    .map(c=>row(c,'%',true,h=>insightGrammar(h).some(x=>x.category===c)?100:0,0))
+    .map(c=>{
+      const r=row(c,'%',true,h=>insightGrammar(h).some(x=>x.category===c)?100:0,0);
+      if(!base.length) return r;
+      const n=a=>a.filter(h=>insightGrammar(h).some(x=>x.category===c)).length, eb=n(base), ec=n(cur);
+      const v=fisherP(eb,base.length,ec,cur.length)<0.05?(ec/cur.length<eb/base.length?'better2':'worse2'):'same';
+      return {...r,v,verdict:V[v]};
+    })
     .sort((a,b)=>(b.cur+(b.base||0))-(a.cur+(a.base||0))).slice(0,6);
   const range=a=>a.length?`${taipeiDateStr(a[a.length-1].ts_ms)}～${taipeiDateStr(a[0].ts_ms)}`:'';
-  return {level,view,cur,base,usualN:view==='half'&&older.length>=INSIGHT_MIN_BASE?older.length:0,curRange:range(cur),baseRange:range(base),last:firsts[0].ts_ms,
+  const labels={now:['平常','最新'],half:['上一個','最新'],ends:['最早','最新'],halves:['前半','後半']}[view];
+  return {level,view,cur,base,total:firsts.length,allRange:range(firsts),baseLabel:view==='now'?labels[0]:`${labels[0]} ${base.length}`,curLabel:`${labels[1]} ${cur.length}`,usualN:view==='half'&&older.length>=INSIGHT_MIN_BASE?older.length:0,curRange:range(cur),baseRange:range(base),last:firsts[0].ts_ms,
     metrics:INSIGHT_METRICS.map(m=>row(m.label,m.unit,m.low,m.of,1)),cats};
 }
 
@@ -3937,10 +3976,10 @@ const wordingList=list=>list.flatMap(h=>insightWording(h).map(c=>insightEx(h,c))
 
 const INSIGHT_ASPECTS={
   grammar:{label:'文法的進步',
-    data:d=>({整體:d.metrics.slice(0,2),各類文法錯誤:d.cats,最新這組的例句:grammarGroups(d.cur,6,4,1),...(d.view==='half'?{上一組的例句:grammarGroups(d.base,4,2,1)}:{})}),
+    data:d=>({整體:d.metrics.slice(0,2),各類文法錯誤:d.cats,最新這組的例句:grammarGroups(d.cur,6,4,1),...(d.view!=='now'?{上一組的例句:grammarGroups(d.base,4,2,1)}:{})}),
     ask:'學生想知道自己的文法表現。先照 verdict 直接回答整體狀況，再講哪一類文法錯誤有改善、哪一類最需要處理，各用一個學生自己的句子說明。'},
   fluency:{label:'用字的流暢度',
-    data:d=>({整體:d.metrics.slice(2),最新這組的用字問題:spread(wordingList(d.cur),25),...(d.view==='half'?{上一組的用字問題:spread(wordingList(d.base),8)}:{}),批改時的用字提醒:spread(d.cur.filter(h=>h.note),12).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))}),
+    data:d=>({整體:d.metrics.slice(2),最新這組的用字問題:spread(wordingList(d.cur),25),...(d.view!=='now'?{上一組的用字問題:spread(wordingList(d.base),8)}:{}),批改時的用字提醒:spread(d.cur.filter(h=>h.note),12).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))}),
     ask:'學生想知道自己的用字自不自然、流不流暢。只談選字、搭配詞、是否像母語者會說的話，不要談時態、冠詞這類文法。先照 verdict 直接回答整體狀況，再從資料裡歸納出一到兩個共同的用字習慣，各引用學生的句子，並給出更自然的說法。'},
   repeat:{label:'一直重複犯的錯',
     data:d=>({各類文法錯誤:d.cats,最新這組重複出現的錯誤:grammarGroups(d.cur,4,8,2)}),
@@ -3959,14 +3998,18 @@ function mergeInsights(a,b){ const o={}; for(const k of [...new Set([...Object.k
 
 function insightPrompt(aspect,d){
   const A=INSIGHT_ASPECTS[aspect], n=d.cur.length, b=d.base.length;
-  const scope=d.view==='half'
+  const scope=d.view==='ends'
+    ?`這一級 ${INSIGHT_SINCE_LABEL} 起共 ${d.total} 題（${d.allRange}）。base 是最早的 ${b} 題（${d.baseRange}），cur 是最新的 ${n} 題（${d.curRange}），看的是這段期間從最早到最新的變化（9/1 以前的紀錄不算在內，不要說成「剛開始練的時候」）。`
+    :d.view==='halves'
+    ?`這一級 ${INSIGHT_SINCE_LABEL} 起共 ${d.total} 題（${d.allRange}），從中間切成兩半：base 是前半 ${b} 題（${d.baseRange}），cur 是後半 ${n} 題（${d.curRange}）。`
+    :d.view==='half'
     ?`cur 是最新 ${n} 題（${d.curRange}），base 是上一個 ${b} 題（${d.baseRange}）。${d.usualN?`usual 是再更早 ${d.usualN} 題的平均，代表平常水準；如果是上一組特別差、這一組只是回到 usual 附近，要明講是回到平常，不要說成大幅進步。`:''}`
     :`cur 是最新 ${n} 題的整體表現（${d.curRange}）。${b?`base 是更早 ${b} 題的平均（${d.baseRange}），代表學生平常的水準。`:'更早的題數不夠，沒有平常水準可以對照。'}`;
   return `你是英語學習教練，回答學生對自己練習狀況的提問。
 
 資料範圍：學生在 ${levelLabel(d.level)} 等級的中翻英造句，只計每題第一次作答，不含看過批改後的改寫。${scope}
 「各類文法錯誤」的 cur 和 base 是出錯的題目佔百分之幾；questions 是題數。
-verdict 是程式依統計波動判定的結果，照它講，不要自己推翻。verdict 是「持平」或「差不多」的，就算數字有高低也不可以說成變好或變差。
+verdict 是程式依統計波動判定的結果，照它講，不要自己推翻。帶「明顯」的可以肯定地說；「有進步」「有退步」「比平常好」「比平常差」表示方向看得出來、但證據還不夠強，要講成有進步（或退步）的跡象、還要再觀察，不可以講成確定的結論；「持平」「差不多」就算數字有高低也不可以說成變好或變差。各類文法錯誤只有變化夠明顯才會標出來，其餘都是持平或差不多。
 
 ${JSON.stringify(A.data(d),(k,v)=>k==='v'?undefined:v)}
 
@@ -3979,7 +4022,10 @@ ${A.ask}
 4. 不要用「繼續保持」「更上一層樓」「越來越道地」這類套話。
 5. 只輸出這段話本身。`;
 }
-function insightBasis(d){ return d.view==='half'?`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題與上一個 ${d.base.length} 題`:`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題（${d.curRange}）`; }
+function insightBasis(d){
+  if(d.view==='ends') return `根據 ${levelLabel(d.level)} 最早 ${d.base.length} 題與最新 ${d.cur.length} 題（共 ${d.total} 題）`;
+  if(d.view==='halves') return `根據 ${levelLabel(d.level)} 全部 ${d.total} 題的前半與後半`;
+  return d.view==='half'?`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題與上一個 ${d.base.length} 題`:`根據 ${levelLabel(d.level)} 最新 ${d.cur.length} 題（${d.curRange}）`; }
 
 async function askInsight(){
   const key=insightKey(), aspect=insightSel, firsts=insightCache[insightLv]?.firsts;
@@ -4003,22 +4049,29 @@ async function askInsight(){
 }
 // 以下三個只切換畫面，不呼叫 AI
 function selectInsight(k){ insightSel=k; renderInsight(); }
-function setInsightView(v){ insightView=v; renderInsight(); }
+// 頂層三格：「全部」點下去回到上次用的那種比法
+const INSIGHT_TABS=[['now','最新 100 題'],['half','最新 50 vs 前 50'],['all','全部']];
+let insightAllView='ends';
+function setInsightView(v){
+  if(v==='all') v=insightAllView;
+  if(v==='ends'||v==='halves') insightAllView=v;
+  insightView=v; renderInsight();
+}
 function setInsightLevel(l){ insightLv=l; renderInsight(); loadInsightLevel(l); }
 function retryInsight(){ delete insightCache[insightLv]; loadInsightLevel(insightLv); }
 
 function insightTableHTML(d){
-  const half=d.view==='half', hasBase=d.base.length>0;
+  const now=d.view==='now', hasBase=d.base.length>0;
   const tr=r=>{
-    const col=r.v==='better'?'var(--good)':r.v==='worse'?'var(--bad)':'var(--faint)';
-    return `<tr><td>${escHTML(r.label)}</td>${hasBase?`<td style="color:var(--dim)">${r.base??'—'}${r.base==null?'':r.unit}</td>`:''}<td>${r.cur??'—'}${r.cur==null?'':r.unit}</td>${hasBase?`<td style="color:${col}">${r.verdict||'—'}</td>`:''}</tr>`;
+    const col=r.v?.startsWith('better')?'var(--good)':r.v?.startsWith('worse')?'var(--bad)':'var(--faint)';
+    return `<tr><td>${escHTML(r.label)}</td>${hasBase?`<td style="color:var(--dim)">${r.base??'—'}${r.base==null?'':r.unit}</td>`:''}<td>${r.cur??'—'}${r.cur==null?'':r.unit}</td>${hasBase?`<td style="color:${col}${r.v?.endsWith('2')?';font-weight:700':''}">${r.verdict||'—'}</td>`:''}</tr>`;
   };
-  const head=t=>`<thead><tr><th>${t}</th>${hasBase?`<th>${half?`上一個 ${d.base.length}`:'平常'}</th>`:''}<th>最新 ${d.cur.length}</th>${hasBase?'<th></th>':''}</tr></thead>`;
+  const head=t=>`<thead><tr><th>${t}</th>${hasBase?`<th>${d.baseLabel}</th>`:''}<th>${d.curLabel}</th>${hasBase?'<th></th>':''}</tr></thead>`;
   return `<table class="tbl ins-tbl">${head('整體')}<tbody>${d.metrics.map(tr).join('')}</tbody></table>
     ${d.cats.length?`<table class="tbl ins-tbl" style="margin-top:18px">${head('出錯的題目比例')}<tbody>${d.cats.slice(0,5).map(tr).join('')}</tbody></table>`:''}
-    <div style="font-size:11px;color:var(--faint);line-height:1.7;margin-top:10px">${half
-      ?`最新 ${d.cur.length} 題：${d.curRange}<br>上一個 ${d.base.length} 題：${d.baseRange}`
-      :`最新 ${d.cur.length} 題：${d.curRange}${hasBase?`<br>平常：更早 ${d.base.length} 題的平均（${d.baseRange}）`:'<br>更早的題數還不夠，暫時沒有平常水準可以對照'}`}<br>只算每題第一次作答，不含改寫重送。${hasBase?`差距在正常波動內就算${half?'持平':'差不多'}。`:''}</div>`;
+    <div style="font-size:11px;color:var(--faint);line-height:1.7;margin-top:10px">${!now
+      ?`${d.view==='half'?'':`全部：${INSIGHT_SINCE_LABEL} 起共 ${d.total} 題（${d.allRange}）<br>`}${d.curLabel} 題：${d.curRange}<br>${d.baseLabel} 題：${d.baseRange}`
+      :`最新 ${d.cur.length} 題：${d.curRange}${hasBase?`<br>平常：更早 ${d.base.length} 題的平均（${d.baseRange}）`:'<br>更早的題數還不夠，暫時沒有平常水準可以對照'}`}<br>只算每題第一次作答，不含改寫重送。${hasBase?`差距超過正常波動算${now?'比平常好／差':'有進步／有退步'}，超過 2 倍算「明顯」；錯誤類別只標出明顯的變化。`:''}</div>`;
 }
 function renderInsight(){
   const el=document.getElementById('insightBox'); if(!el) return;   // 使用者已經離開儀表板
@@ -4031,7 +4084,7 @@ function renderInsight(){
   let body;
   if(c.loading) body=note('讀取中…');
   else if(c.error) body=`<div id="insightLoadErr" style="font-size:13px;color:var(--bad);line-height:1.7;margin:14px 0 10px">${escHTML(c.error)}</div><button class="filt" onclick="retryInsight()">再試一次</button>`;
-  else if(!d) body=note(insightView==='half'
+  else if(!d) body=note(insightView!=='now'
     ?`${levelLabel(insightLv)} 目前只有 ${c.firsts.length} 題，至少要 ${INSIGHT_MIN_COMPARE*2} 題才能分兩組比較。`
     :`${levelLabel(insightLv)} 目前只有 ${c.firsts.length} 題，至少練 ${INSIGHT_MIN} 題才看得出表現。`);
   else body=insightTableHTML(d);
@@ -4051,7 +4104,8 @@ function renderInsight(){
   }
   el.innerHTML=`
     ${levels.length>1?`<div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px">${chips(levels.map(l=>[l,levelLabel(l)]),insightLv,'setInsightLevel')}</div>`:''}
-    <div class="seg" style="margin:12px 0 4px">${Object.entries(INSIGHT_VIEWS).map(([id,v])=>`<button class="seg-item ${id===insightView?'on':''}" style="font-size:12px" onclick="setInsightView('${id}')">${v.tab}</button>`).join('')}</div>
+    <div class="seg" style="margin:12px 0 4px">${INSIGHT_TABS.map(([id,t])=>`<button class="seg-item ${INSIGHT_VIEWS[insightView].tab===t?'on':''}" style="font-size:12px" onclick="setInsightView('${id}')">${t}</button>`).join('')}</div>
+    ${INSIGHT_VIEWS[insightView].sub?`<div style="display:flex;gap:6px;margin-top:10px">${chips(Object.entries(INSIGHT_VIEWS).filter(([,v])=>v.sub).map(([id,v])=>[id,v.sub]),insightView,'setInsightView')}</div>`:''}
     ${body}${ask}`;
 }
 
