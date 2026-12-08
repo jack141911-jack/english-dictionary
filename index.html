@@ -3878,7 +3878,7 @@ async function loadInsightLevel(level){
 // 兩組平均的差，有沒有大過正常波動（差距 > 2 倍標準誤）。lowerIsBetter：中式英文、錯誤數是越低越好
 /* 平均值（文法正確度等）分三段（2026-12-08 起）：差距超過正常波動（1 倍標準誤）＝有進步，超過 2 倍＝明顯進步。
    原本只有「超過 2 倍才算」，B1 的 50 vs 50 要差 7 分以上，Jack 70 → 77 只得到「持平」。查他的 B1 紀錄：
-   連續兩段 50 題漲 7 分以上的，下一段 50 題平均還比漲之前高 6.4 分（打亂順序的純運氣對照組幾乎全部掉回去），
+   連續兩段 50 題漲 7 分以上的，下一段 50 題平均還比漲之前高 6.4 分（後來用三個等級、打亂 8 次的對照組重驗：差距 1-2 倍標準誤的變化，下一段保留 66%，純運氣是 52%），
    也就是漲幅大多是真的，2 倍門檻把真的進步說成持平。代價是「有進步」這一段，純運氣也被判成進步的機會約 1/6，
    所以 prompt 要求模型把它講成「有進步的跡象」，並用「最新 100 題 vs 平常」當確認。 */
 function compareMeans(before,recent,lowerIsBetter){
@@ -3888,18 +3888,6 @@ function compareMeans(before,recent,lowerIsBetter){
   if(k<=1) return 'same';
   return ((d<0)===!!lowerIsBetter?'better':'worse')+(k>2?'2':'1');
 }
-/* 各類錯誤的「出錯題目比例」用 Fisher 精確檢定，只分「明顯」與「持平」兩種：
-   題數少時常態近似會誤判（50 題裡 0 題 vs 4 題，舊算法判退步，精確計算 p≈0.12），
-   而且一次比好幾類，用寬鬆門檻幾乎一定有一類碰巧被標出來。 */
-let lnFactCache=[0];
-function lnFact(n){ for(let i=lnFactCache.length;i<=n;i++) lnFactCache[i]=lnFactCache[i-1]+Math.log(i); return lnFactCache[n]; }
-function fisherP(a,n1,c,n2){   // a/n1 vs c/n2，雙尾
-  const K=a+c, N=n1+n2, lnC=(n,k)=>lnFact(n)-lnFact(k)-lnFact(n-k);
-  const pr=x=>Math.exp(lnC(n1,x)+lnC(n2,K-x)-lnC(N,K)), p0=pr(a);
-  let p=0; for(let x=Math.max(0,K-n2);x<=Math.min(n1,K);x++){ const q=pr(x); if(q<=p0*(1+1e-7)) p+=q; }
-  return Math.min(1,p);
-}
-
 const insightGrammar=h=>(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&c.category&&c.category!==UNCLASSIFIED_CAT);
 const insightWording=h=>[...(h.corrections||[]).filter(c=>c.error&&!isSpellingFix(c)&&(!c.category||c.category===UNCLASSIFIED_CAT)),
   ...(h.chinglish_issues||[]).map(c=>({error:c.phrase,fix:c.natural,why:c.why}))];
@@ -3945,13 +3933,11 @@ function buildInsightData(level,view,firsts){
   };
   // 各類文法錯誤：出錯的題目佔幾 %（同一題犯兩次只算一題）
   const cats=[...new Set([...cur,...base].flatMap(h=>insightGrammar(h).map(c=>c.category)))]
-    .map(c=>{
-      const r=row(c,'%',true,h=>insightGrammar(h).some(x=>x.category===c)?100:0,0);
-      if(!base.length) return r;
-      const n=a=>a.filter(h=>insightGrammar(h).some(x=>x.category===c)).length, eb=n(base), ec=n(cur);
-      const v=fisherP(eb,base.length,ec,cur.length)<0.05?(ec/cur.length<eb/base.length?'better2':'worse2'):'same';
-      return {...r,v,verdict:V[v]};
-    })
+    /* 各類錯誤只列比例、不判定進步退步（2026-12-08）。用 Jack 三個等級的紀錄驗證：
+       某一類錯誤在兩段 50 題之間的起伏，下一段 50 題保留的程度跟打亂順序的純運氣對照組幾乎一樣
+       （差距 1-2 倍標準誤：54% vs 50%；超過 2 倍：66% vs 64%），連大幅變化也多半是碰巧、隔一段就回到原本水準
+       （例：B1 冠詞 38% → 18%，平常就是 18%）。整體文法正確度則比對照組多保留 10-14 個百分點，所以整體保留判定。 */
+    .map(c=>{ const {v,verdict,...r}=row(c,'%',true,h=>insightGrammar(h).some(x=>x.category===c)?100:0,0); return r; })
     .sort((a,b)=>(b.cur+(b.base||0))-(a.cur+(a.base||0))).slice(0,6);
   const range=a=>a.length?`${taipeiDateStr(a[a.length-1].ts_ms)}～${taipeiDateStr(a[0].ts_ms)}`:'';
   const labels={now:['平常','最新'],half:['上一個','最新'],ends:['最早','最新'],halves:['前半','後半']}[view];
@@ -3977,7 +3963,7 @@ const wordingList=list=>list.flatMap(h=>insightWording(h).map(c=>insightEx(h,c))
 const INSIGHT_ASPECTS={
   grammar:{label:'文法的進步',
     data:d=>({整體:d.metrics.slice(0,2),各類文法錯誤:d.cats,最新這組的例句:grammarGroups(d.cur,6,4,1),...(d.view!=='now'?{上一組的例句:grammarGroups(d.base,4,2,1)}:{})}),
-    ask:'學生想知道自己的文法表現。先照 verdict 直接回答整體狀況，再講哪一類文法錯誤有改善、哪一類最需要處理，各用一個學生自己的句子說明。'},
+    ask:'學生想知道自己的文法表現。先照 verdict 直接回答整體狀況，再講哪一類文法錯誤最常出現、最需要處理，用一個學生自己的句子說明。'},
   fluency:{label:'用字的流暢度',
     data:d=>({整體:d.metrics.slice(2),最新這組的用字問題:spread(wordingList(d.cur),25),...(d.view!=='now'?{上一組的用字問題:spread(wordingList(d.base),8)}:{}),批改時的用字提醒:spread(d.cur.filter(h=>h.note),12).map(h=>({word:h.word,zh:h.zh_sentence,sentence:h.user_ans,note:h.note}))}),
     ask:'學生想知道自己的用字自不自然、流不流暢。只談選字、搭配詞、是否像母語者會說的話，不要談時態、冠詞這類文法。先照 verdict 直接回答整體狀況，再從資料裡歸納出一到兩個共同的用字習慣，各引用學生的句子，並給出更自然的說法。'},
@@ -4009,7 +3995,7 @@ function insightPrompt(aspect,d){
 
 資料範圍：學生在 ${levelLabel(d.level)} 等級的中翻英造句，只計每題第一次作答，不含看過批改後的改寫。${scope}
 「各類文法錯誤」的 cur 和 base 是出錯的題目佔百分之幾；questions 是題數。
-verdict 是程式依統計波動判定的結果，照它講，不要自己推翻。帶「明顯」的可以肯定地說；「有進步」「有退步」「比平常好」「比平常差」表示方向看得出來、但證據還不夠強，要講成有進步（或退步）的跡象、還要再觀察，不可以講成確定的結論；「持平」「差不多」就算數字有高低也不可以說成變好或變差。各類文法錯誤只有變化夠明顯才會標出來，其餘都是持平或差不多。
+verdict 是程式依統計波動判定的結果，照它講，不要自己推翻。帶「明顯」的可以肯定地說；「有進步」「有退步」「比平常好」「比平常差」表示方向看得出來、但證據還不夠強，要講成有進步（或退步）的跡象、還要再觀察，不可以講成確定的結論；「持平」「差不多」就算數字有高低也不可以說成變好或變差。「各類文法錯誤」只有比例、沒有 verdict：可以說哪一類錯得最多，但不可以說某一類錯誤變少、變多、改善或惡化，單一類的起伏多半是碰巧。
 
 ${JSON.stringify(A.data(d),(k,v)=>k==='v'?undefined:v)}
 
@@ -4062,16 +4048,16 @@ function retryInsight(){ delete insightCache[insightLv]; loadInsightLevel(insigh
 
 function insightTableHTML(d){
   const now=d.view==='now', hasBase=d.base.length>0;
-  const tr=r=>{
+  const tr=(r,noV)=>{
     const col=r.v?.startsWith('better')?'var(--good)':r.v?.startsWith('worse')?'var(--bad)':'var(--faint)';
-    return `<tr><td>${escHTML(r.label)}</td>${hasBase?`<td style="color:var(--dim)">${r.base??'—'}${r.base==null?'':r.unit}</td>`:''}<td>${r.cur??'—'}${r.cur==null?'':r.unit}</td>${hasBase?`<td style="color:${col}${r.v?.endsWith('2')?';font-weight:700':''}">${r.verdict||'—'}</td>`:''}</tr>`;
+    return `<tr><td>${escHTML(r.label)}</td>${hasBase?`<td style="color:var(--dim)">${r.base??'—'}${r.base==null?'':r.unit}</td>`:''}<td>${r.cur??'—'}${r.cur==null?'':r.unit}</td>${hasBase&&!noV?`<td style="color:${col}${r.v?.endsWith('2')?';font-weight:700':''}">${r.verdict||'—'}</td>`:''}</tr>`;
   };
-  const head=t=>`<thead><tr><th>${t}</th>${hasBase?`<th>${d.baseLabel}</th>`:''}<th>${d.curLabel}</th>${hasBase?'<th></th>':''}</tr></thead>`;
-  return `<table class="tbl ins-tbl">${head('整體')}<tbody>${d.metrics.map(tr).join('')}</tbody></table>
-    ${d.cats.length?`<table class="tbl ins-tbl" style="margin-top:18px">${head('出錯的題目比例')}<tbody>${d.cats.slice(0,5).map(tr).join('')}</tbody></table>`:''}
+  const head=(t,noV)=>`<thead><tr><th>${t}</th>${hasBase?`<th>${d.baseLabel}</th>`:''}<th>${d.curLabel}</th>${hasBase&&!noV?'<th></th>':''}</tr></thead>`;
+  return `<table class="tbl ins-tbl">${head('整體')}<tbody>${d.metrics.map(r=>tr(r)).join('')}</tbody></table>
+    ${d.cats.length?`<table class="tbl ins-tbl" style="margin-top:18px">${head('出錯的題目比例',true)}<tbody>${d.cats.slice(0,5).map(r=>tr(r,true)).join('')}</tbody></table>`:''}
     <div style="font-size:11px;color:var(--faint);line-height:1.7;margin-top:10px">${!now
       ?`${d.view==='half'?'':`全部：${INSIGHT_SINCE_LABEL} 起共 ${d.total} 題（${d.allRange}）<br>`}${d.curLabel} 題：${d.curRange}<br>${d.baseLabel} 題：${d.baseRange}`
-      :`最新 ${d.cur.length} 題：${d.curRange}${hasBase?`<br>平常：更早 ${d.base.length} 題的平均（${d.baseRange}）`:'<br>更早的題數還不夠，暫時沒有平常水準可以對照'}`}<br>只算每題第一次作答，不含改寫重送。${hasBase?`差距超過正常波動算${now?'比平常好／差':'有進步／有退步'}，超過 2 倍算「明顯」；錯誤類別只標出明顯的變化。`:''}</div>`;
+      :`最新 ${d.cur.length} 題：${d.curRange}${hasBase?`<br>平常：更早 ${d.base.length} 題的平均（${d.baseRange}）`:'<br>更早的題數還不夠，暫時沒有平常水準可以對照'}`}<br>只算每題第一次作答，不含改寫重送。${hasBase?`差距超過正常波動算${now?'比平常好／差':'有進步／有退步'}，超過 2 倍算「明顯」。錯誤類別只列比例，單一類的起伏多半是碰巧，不判定進步或退步。`:''}</div>`;
 }
 function renderInsight(){
   const el=document.getElementById('insightBox'); if(!el) return;   // 使用者已經離開儀表板
